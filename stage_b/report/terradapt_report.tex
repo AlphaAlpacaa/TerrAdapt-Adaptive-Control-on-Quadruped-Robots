@@ -120,9 +120,10 @@ Section~\ref{sec:ladder} grew out of that.
 (6, 12, 24, 208 and 390 parameters) in one MPC architecture.
 \item A ``ladder'' decomposition that isolates what each step of
 structure or capacity actually solves.
-\item Two hypothesis tests with decision rules written before the
-experiments: a speed hypothesis (rejected) and a swinging-payload test
-(phase knowledge suffices).
+\item Three hypothesis tests with decision rules written before the
+experiments: a speed hypothesis (rejected), a swinging-payload test
+(phase knowledge suffices) and a soft-ground test (no approximator
+needed; at high gain the networks fall).
 \item A careful re-implementation of~\cite{sombolestan2024}: a sign
 error in its kinematic equation, and two implementation details whose
 importance I only discovered by measurement.
@@ -159,6 +160,9 @@ in the Lyapunov derivative cancels. For layer $j$,
 \end{equation}
 with a Kronecker-product Jacobian (their Eqs.~(7)--(8)). The law is not a
 gradient of a loss; there is no data set and no learning-rate schedule.
+Lyapunov-based tuning of both weight layers of a one-hidden-layer network
+goes back to~\cite{lewis1996}; \cite{patil2022} extends it to every layer
+of a deep network.
 
 \subsection{RBF network~\cite{sanner1992}}
 The RBF network is linear in its output weights,
@@ -368,9 +372,11 @@ with its own MPC; here it is the state predictor with observer gain
 $\Lambda=20I$. Both give the same error dynamics
 $\dot{\etilde}=A_c\etilde+E\bm\Delta$.
 (c) The network of~\cite{patil2022} is fed the desired state $\bm x_d$
-and the controller contains a $\rho(\|\bm e\|)\bm e$ term; in Stage~B the
+and the controller contains a $\rho(\|\bm e\|)\bm e$ term; on the robot the
 networks are fed features of the actual state and this term is not used.
-The benchmark of Stage~A follows the paper on both points.
+The two-dimensional benchmark plant of~\cite{patil2022}, on which I
+validated the implementation before moving to the robot, follows the paper
+on both points.
 
 \textbf{MPC orientation weight.} With the paper's orientation weight
 (0.25, Table~I of~\cite{sombolestan2024}) the A1 fell after 7.8\,s (roll
@@ -429,13 +435,13 @@ match to six decimals (they did).
 \subsection{Adaptation is necessary}\label{sec:res_need}
 Without adaptation the robot stalls on the combined course at 9.01\,m,
 independent of gain and seed (Fig.~\ref{fig:baseline}).
-Because the baseline has no weights and no gain, ``every seed and gain'' is
-one deterministic run repeated. We therefore shifted the payload by
+Because the baseline has no weights and no gain, this is
+one deterministic run repeated. I therefore shifted the payload by
 $-2$, 0 and $+2$\,mm in $x$ and $y$ (nine runs): the baseline stalled in 8 of 9
 (seven times at 9.010\,m, once at 9.217\,m) and completed once, while M0I at
 $\gamma=300$ completed all nine. Across three simulator/solver versions the
 baseline stalled in 19 of 27 such runs and M0I completed 27 of 27
-(\texttt{check\_baseline\_robustness.py}). It does finish
+(\texttt{check\_baseline\_robustness.py}). The baseline does finish
 the terrain-only and obstacle-only courses, but with a persistent pitch
 error of 0.09\,rad before the payload and 0.12\,rad ($7^\circ$) after it:
 the signature of missing integral action. Every adaptive layer reduces
@@ -815,7 +821,7 @@ future work.
 
 The introduction names compliant contact as a disturbance with no clean
 regressor, and \cite{sombolestan2024} (Sec.~VII-A2) walks the A1 on double
-foam, where the non-adaptive controller collapses. We laid an 8\,cm
+foam, where the non-adaptive controller collapses. I laid an 8\,cm
 compliant layer over the whole course and started the robot on it; the
 rigid control arm uses the same layer with the foot's own contact
 parameters, so the two arms differ only in compliance. The foam has a
@@ -834,8 +840,9 @@ or it fails. Levels 0.05 and 0.08 (\texttt{solref} time constant) qualified: the
 baseline's mean $|\theta_p|$ rises from 0.119 to 0.275 and 0.221\,rad and
 its trunk sinks by 10\,cm, with the joints at the limit 10\,\% and 6\,\%
 of the time. Eight layers ran on both levels and the rigid arm --- the five
-of Table~\ref{tab:methods}, plus M2 with the constant gain
-\cite{patil2022} uses for tanh (M2c) and an LReLU network at that paper's
+of Table~\ref{tab:methods}, plus M2 with a constant instead of
+switched gain, as \cite{patil2022} uses for tanh (M2c, at the matched
+$\gamma$) and an LReLU network at that paper's
 LReLU gain (M2L; at $\gamma=300$ it diverges even on rigid ground) --- with
 five seeds for the networks. The decision rule, written before the runs,
 declares a universal approximator the winner only if in at least 4 of 5
@@ -845,7 +852,9 @@ margin larger than two standard errors of its own seed spread.
 
 \begin{table}[t]
 \centering
-\caption{Foam, mean $|\theta_p|$ / roll std (rad) and runs completed.}
+\caption{Foam, mean $|\theta_p|$ / roll std (rad) and runs completed.
+A cell with values means all runs completed; otherwise the number
+completed is given.}
 \label{tab:foam}
 \begin{tabular}{lcccc}
 \hline
@@ -867,7 +876,7 @@ M2L$^\dagger$ & 0/5 done & .040/.027 & 0/5 done & .040/.027 \\
 
 Table~\ref{tab:foam} gives the result. No universal approximator met the
 rule at either level or either gain. Adaptation still matters on foam: every
-completed adaptive layer cut the baseline's pitch by a factor of 2.7--5.5. The
+completed adaptive layer cut the baseline's pitch by a factor of 2.7--5.6. The
 clearer effect is gain. At $\gamma=300$ on the softer level, 9 of the 15
 runs of M1, M2 and M2c fell and none of the classical layers did; at
 $\gamma=10$ none of the 15 fell. A diagnostic run shows why: as the feet sink,
@@ -1021,8 +1030,8 @@ worse, suspect your own metric before declaring a run successful, never
 read a ranking from one seed, and write the decision rule before the
 experiment.
 
-\textbf{Limitations.} Two disturbance types (constant payload, one
-pendulum setting), one payload position, a sparse gain grid, and
+\textbf{Limitations.} Three disturbance types (constant payload, one
+pendulum setting, one foam model at two softness levels), one payload position, a sparse gain grid, and
 simulation only. Warm start was tested only as a second pass over the
 same course (Section~\ref{sec:warm}); transfer of stored weights to
 different conditions was not tested. An 18-parameter layer with only
@@ -1034,10 +1043,9 @@ the ladder. Two observations remain unexplained
 % =====================================================================
 \section{Conclusion}
 
-Adaptation was necessary: without it the quadruped could not complete
-the combined course. Without adaptation the robot stalls on the combined course in 8 of 9
-runs when the payload is shifted by up to $\pm2$\,mm; integral action alone
-(6 parameters) completes all 9. Beyond that, better estimation did not mean better
+Adaptation was necessary: without it the robot stalls on the combined
+course in 8 of 9 runs when the payload is shifted by up to $\pm2$\,mm, while
+integral action alone (6 parameters) completes all nine. Beyond that, better estimation did not mean better
 control, and the measurable benefit came from two classical, hand-written
 pieces of structure---integral action and gait-phase knowledge, 6 and
 12 parameters. Measured inside the 24-parameter M0F, which also carries
