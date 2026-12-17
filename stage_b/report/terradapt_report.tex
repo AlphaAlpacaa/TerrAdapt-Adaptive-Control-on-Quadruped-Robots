@@ -47,10 +47,9 @@ Lyapunov function, the Lyapunov equation is solved explicitly (residual
 $3.9\times10^{-17}$), and projection keeps the estimate bounded, giving
 uniform ultimate boundedness for a slowly varying disturbance; eight
 verification tests, including $\dot V\le0$ for every layer, passed.
-Adaptation is necessary: without it the robot cannot finish the combined
-course. Without adaptation the robot stalls on the combined course in 8 of 9
-runs when the payload is shifted by up to $\pm2$\,mm; integral action alone
-(6 parameters) completes all 9. However, at a well-chosen gain no scenario separated the methods
+Adaptation is necessary: without it the robot stalls on the combined
+course in 8 of 9 runs with the payload shifted by up to $\pm2$\,mm, while
+integral action alone (6 parameters) completes all nine. However, at a well-chosen gain no scenario separated the methods
 by success or failure, better estimation did not imply better control,
 and almost all of the measurable benefit came from two classical
 ingredients: integral action (6 parameters) and knowledge of the gait
