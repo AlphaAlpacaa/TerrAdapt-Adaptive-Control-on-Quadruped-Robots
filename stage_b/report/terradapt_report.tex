@@ -48,7 +48,9 @@ $3.9\times10^{-17}$), and projection keeps the estimate bounded, giving
 uniform ultimate boundedness for a slowly varying disturbance; eight
 verification tests, including $\dot V\le0$ for every layer, passed.
 Adaptation is necessary: without it the robot cannot finish the combined
-course. However, at a well-chosen gain no scenario separated the methods
+course. Without adaptation the robot stalls on the combined course in 8 of 9
+runs when the payload is shifted by up to $\pm2$\,mm; integral action alone
+(6 parameters) completes all 9. However, at a well-chosen gain no scenario separated the methods
 by success or failure, better estimation did not imply better control,
 and almost all of the measurable benefit came from two classical
 ingredients: integral action (6 parameters) and knowledge of the gait
@@ -76,7 +78,7 @@ through a known regressor: an unknown mass, for example, is just a
 number whose place in the equations is known. A foot sinking into mud,
 a compliant contact or friction that changes from step to step have no
 such clean regressor. Universal function approximators---radial basis
-function (RBF) networks~\cite{lewis1996} or deep networks with
+function (RBF) networks~\cite{sanner1992} or deep networks with
 Lyapunov-derived update laws~\cite{patil2022}---remove the need to write
 the regressor, but they pay for it. Two costs are certain: parameter count
 and computation. A third, larger transient overshoot while the many
@@ -159,7 +161,7 @@ in the Lyapunov derivative cancels. For layer $j$,
 with a Kronecker-product Jacobian (their Eqs.~(7)--(8)). The law is not a
 gradient of a loss; there is no data set and no learning-rate schedule.
 
-\subsection{RBF network~\cite{lewis1996}}
+\subsection{RBF network~\cite{sanner1992}}
 The RBF network is linear in its output weights,
 $\thetahat=\hat W^\top\bm\phi(\bm\xi)$, with Gaussian bases and the
 standard $\sigma$-modification
@@ -217,7 +219,11 @@ $\dot{\bm x}=A\bm x+B\bm u+E\bm\theta$, with
 $\bm\theta=[a_x,a_y,a_z,\alpha_x,\alpha_y,\alpha_z]^\top$: a
 six-dimensional residual at body level, the linear and angular
 acceleration of the trunk that the nominal SRB model does not explain
-(payload moments, swing-leg reactions, contact errors). Acceleration
+(payload moments, swing-leg reactions, contact errors). This follows the
+paper's own reading: after their Eq.~(26), Sombolestan and Nguyen state
+that $\bm\theta$ ``can be interpreted as a time-varying disturbance
+affecting the body and orientation accelerations''~\cite{sombolestan2024}.
+Acceleration
 units are a deliberate choice. Expressed as a wrench, the force and
 moment channels of $E$ are scaled by $1/m$ and $I^{-1}$, and the
 observability matrix $E^\top P(A-\Lambda)^{-1}E$ has a condition number
@@ -269,7 +275,7 @@ $\|\thetahat\|\le80$ before it reaches the MPC and the predictor. Only
 the map from inputs to $\thetahat$, and with it the number of adapted
 parameters, differs. M0 is the regressor
 of~\cite{sombolestan2024}; M2 is the Lb-DNN of~\cite{patil2022}; M1 is
-an RBF network~\cite{lewis1996}. M0I and M0F were added during the
+an RBF network~\cite{sanner1992}. M0I and M0F were added during the
 project to isolate the role of structure (Sections~\ref{sec:pendulum}
 and~\ref{sec:ladder}). The networks receive an 11-dimensional feature
 vector: body linear and angular velocity, roll, pitch, height relative
@@ -298,7 +304,7 @@ none & no adaptation (baseline MPC) & 0 & -- & --\tabularnewline
 M0I & $\hat{\bm\beta}$ (pure integral action) & 6 & 191 & 9.5\tabularnewline
 M0 & $\hat{\bm\alpha}\|\bm e\|+\hat{\bm\beta}$ \cite{sombolestan2024} & 12 & 213 & 10.7\tabularnewline
 M0F & M0 $+\,\hat{\bm c}\sin\varphi+\hat{\bm d}\cos\varphi$ & 24 & 235 & 11.7\tabularnewline
-M1 & RBF, 64 Gaussians + bias, $\sigma=5\times10^{-4}$ \cite{lewis1996} & 390 & 278 & 13.9\tabularnewline
+M1 & RBF, 64 Gaussians + bias, $\sigma=5\times10^{-4}$ \cite{sanner1992} & 390 & 278 & 13.9\tabularnewline
 M2 & Lb-DNN, $2\times8$ tanh \cite{patil2022} & 208 & 522 & 26.1\tabularnewline
 \hline
 \end{tabular}
@@ -352,6 +358,20 @@ therefore the L1 one of Section~\ref{sec:adaptive} (uniform ultimate
 boundedness),
 not the asymptotic tracking result of~\cite{patil2022}, whose proof
 relies on the robust term.
+
+\textbf{Three further simplifications.}
+(a) On slopes, \cite{sombolestan2024} fits a plane through the feet
+(Eq.~(57)) and sets the desired roll and pitch from it (Eq.~(58)); I use
+the fitted plane only for the footstep height, so the desired roll and
+pitch stay zero. This affects all five layers equally.
+(b) The reference model of~\cite{sombolestan2024} is a second system
+with its own MPC; here it is the state predictor with observer gain
+$\Lambda=20I$. Both give the same error dynamics
+$\dot{\etilde}=A_c\etilde+E\bm\Delta$.
+(c) The network of~\cite{patil2022} is fed the desired state $\bm x_d$
+and the controller contains a $\rho(\|\bm e\|)\bm e$ term; in Stage~B the
+networks are fed features of the actual state and this term is not used.
+The benchmark of Stage~A follows the paper on both points.
 
 \textbf{MPC orientation weight.} With the paper's orientation weight
 (0.25, Table~I of~\cite{sombolestan2024}) the A1 fell after 7.8\,s (roll
@@ -409,7 +429,14 @@ match to six decimals (they did).
 
 \subsection{Adaptation is necessary}\label{sec:res_need}
 Without adaptation the robot stalls on the combined course at 9.01\,m,
-independent of gain and seed (Fig.~\ref{fig:baseline}). It does finish
+independent of gain and seed (Fig.~\ref{fig:baseline}).
+Because the baseline has no weights and no gain, ``every seed and gain'' is
+one deterministic run repeated. We therefore shifted the payload by
+$-2$, 0 and $+2$\,mm in $x$ and $y$ (nine runs): the baseline stalled in 8 of 9
+(seven times at 9.010\,m, once at 9.217\,m) and completed once, while M0I at
+$\gamma=300$ completed all nine. Across three simulator/solver versions the
+baseline stalled in 19 of 27 such runs and M0I completed 27 of 27
+(\texttt{check\_baseline\_robustness.py}). It does finish
 the terrain-only and obstacle-only courses, but with a persistent pitch
 error of 0.09\,rad before the payload and 0.12\,rad ($7^\circ$) after it:
 the signature of missing integral action. Every adaptive layer reduces
@@ -624,7 +651,7 @@ pendulum cost = median over 9 cells)}
 \hline
 step & adds & combined & terrain $|\theta_p|$ & pend. roll & pend. cost & what it solves\\
 \hline
-baseline (0) & -- & stalls 9.01\,m & 0.1219 & 0.0098 & -- & nothing; MPC lacks integral action\\
+baseline (0) & -- & stalls 9.01\,m (8/9) & 0.1219 & 0.0098 & -- & nothing; MPC lacks integral action\\
 M0I (6) & integral action $\hat{\bm\beta}$ & 6/9 & 0.0200 & 0.0079 & +14\% / +23\% & \textbf{constant disturbance}: pitch $6\times$ better, course completed\\
 M0 (12) & $+\hat{\bm\alpha}\|\bm e\|$ & \textbf{9/9} & 0.0200 & 0.0079 & +14\% / +24\% & nothing at $\gamma\le300$; \textbf{widens the gain window} upward\\
 M0F (24) & $+\hat{\bm c}\sin\varphi+\hat{\bm d}\cos\varphi$ & 4/9 & \textbf{0.0190} & \textbf{0.0034} & \textbf{+3\% / +9\%} & \textbf{phase-locked disturbance}; best pitch; degrades in the obstacle field, narrow window\\
@@ -784,6 +811,81 @@ parameters converge and the stability proof is kept. It applies
 directly to the linearly parameterised layers (M0F, M1); I leave it to
 future work.
 
+\subsection{Soft ground}
+\label{sec:foam}
+
+The introduction names compliant contact as a disturbance with no clean
+regressor, and \cite{sombolestan2024} (Sec.~VII-A2) walks the A1 on double
+foam, where the non-adaptive controller collapses. We laid an 8\,cm
+compliant layer over the whole course and started the robot on it; the
+rigid control arm uses the same layer with the foot's own contact
+parameters, so the two arms differ only in compliance. The foam has a
+graded MuJoCo impedance (\texttt{solimp} $0.3\!\to\!0.95$ over 8\,cm) and
+contact priority above the foot's; with default priority the foot's
+parameters would silently override the foam's. A 3\,kg payload arrives at
+$t=4$\,s on the front-left diagonal. A first version (a 3\,cm pad with an
+edge) was discarded: it bottomed out in a trot and every controller, even
+unloaded, fell at its edge with the joints at the torque limit 88--100\,\%
+of the time --- it measured the robot's limit, not the controller's.
+
+The softness was calibrated with the baseline only, before any adaptive
+layer ran: a level is valid if the baseline's joints sit at the torque
+limit at most 20\,\% of the time and its pitch grows by at least half
+or it fails. Levels 0.05 and 0.08 (\texttt{solref} time constant) qualified: the
+baseline's mean $|\theta_p|$ rises from 0.119 to 0.275 and 0.221\,rad and
+its trunk sinks by 10\,cm, with the joints at the limit 10\,\% and 6\,\%
+of the time. Eight layers ran on both levels and the rigid arm --- the five
+of Table~\ref{tab:methods}, plus M2 with the constant gain
+\cite{patil2022} uses for tanh (M2c) and an LReLU network at that paper's
+LReLU gain (M2L; at $\gamma=300$ it diverges even on rigid ground) --- with
+five seeds for the networks. The decision rule, written before the runs,
+declares a universal approximator the winner only if in at least 4 of 5
+seeds it has both lower roll deviation and lower $|\theta_p|$ than the best
+classical layer on foam, a smaller foam-induced increase in roll, and a
+margin larger than two standard errors of its own seed spread.
+
+\begin{table}[t]
+\centering
+\caption{Foam, mean $|\theta_p|$ / roll std (rad) and runs completed.}
+\label{tab:foam}
+\begin{tabular}{lcccc}
+\hline
+ & \multicolumn{2}{c}{$\gamma=300$} & \multicolumn{2}{c}{$\gamma=10$} \\
+layer & foam 0.05 & foam 0.08 & foam 0.05 & foam 0.08 \\
+\hline
+none & .275/.030 & .221/.026 & .275/.030 & .221/.026 \\
+M0I  & .060/.065 & .044/.035 & .098/.031 & .074/.027 \\
+M0   & .058/.032 & .043/.033 & .078/.030 & .063/.027 \\
+M0F  & .060/.033 & .043/.040 & .074/\textbf{.024} & .061/\textbf{.020} \\
+M1   & 2/5 done & .049/.031 & .102/.030 & .076/.026 \\
+M2   & 3/5 done & .059/.041 & .088/.032 & .061/.027 \\
+M2c  & 1/5 done & .047/.080 & .086/.062 & .052/.027 \\
+M2L$^\dagger$ & 0/5 done & .040/.027 & 0/5 done & .040/.027 \\
+\hline
+\multicolumn{5}{l}{\footnotesize $^\dagger$ own gain (10, switched to 1) in both columns.}\\
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:foam} gives the result. No universal approximator met the
+rule at either level or either gain. Adaptation still matters on foam: every
+completed adaptive layer cut the baseline's pitch by a factor of 2.7--5.5. The
+clearer effect is gain. At $\gamma=300$ on the softer level, 9 of the 15
+runs of M1, M2 and M2c fell and none of the classical layers did; at
+$\gamma=10$ none of the 15 fell. A diagnostic run shows why: as the feet sink,
+$\|\hat\theta\|$ climbs to the projection bound, the roll channel of the
+estimate and the roll angle enter a growing 0.5\,Hz oscillation, and the
+joints reach the torque limit 40--57\,\% of the time before the fall. At the
+matched low gain M0F has the lowest roll deviation and the smallest
+foam-induced increase at both levels. Soft ground therefore repeats the
+gain-window finding of Section~\ref{sec:window}: the classical regressor's
+advantage is tolerance to a gain that the compliant contact makes too high,
+and none of the eight layers needed a universal approximator to walk on
+this foam.
+
+A caveat: MuJoCo's soft contact is a constraint impedance, not a deformable
+material, so foam that stores energy or changes with load history is not
+represented.
+
 % =====================================================================
 \section{What I Tried That Did Not Work}\label{sec:tried}
 
@@ -934,7 +1036,9 @@ the ladder. Two observations remain unexplained
 \section{Conclusion}
 
 Adaptation was necessary: without it the quadruped could not complete
-the combined course. Beyond that, better estimation did not mean better
+the combined course. Without adaptation the robot stalls on the combined course in 8 of 9
+runs when the payload is shifted by up to $\pm2$\,mm; integral action alone
+(6 parameters) completes all 9. Beyond that, better estimation did not mean better
 control, and the measurable benefit came from two classical, hand-written
 pieces of structure---integral action and gait-phase knowledge, 6 and
 12 parameters. Measured inside the 24-parameter M0F, which also carries
@@ -945,7 +1049,8 @@ real advantage was its tolerance to gain mis-tuning. Warm-starting the
 networks did not show them retaining a useful map; for the layers with
 state-dependent terms it was harmful. I found no scenario
 in which a universal approximator accomplished a task the classical
-design could not.
+design could not. On compliant ground, too, no universal approximator was
+needed; the networks were the layers that fell when the gain was high.
 
 My answer to the research question is therefore: \emph{a universal
 function approximator becomes necessary when the structure of the
@@ -953,7 +1058,8 @@ disturbance cannot be written down.} For the disturbances studied
 here---an unknown payload, gait-induced leg dynamics and a phase-locked
 pendulum---it could. The natural next step is a disturbance whose
 structure is genuinely hard to write, such as sinking or compliant
-ground with a per-foot $\bm\theta$. A second step is concurrent
+ground with a per-foot $\bm\theta$ (compliant ground with the present
+body-level $\bm\theta$ is examined in Section~\ref{sec:foam}). A second step is concurrent
 learning~\cite{chowdhary2010}. Without persistency of excitation none of
 the layers identifies its parameters, so none can retain a map; a buffer
 of recorded data would give parameter convergence without giving up the
@@ -970,7 +1076,7 @@ for a given seed; earlier cells were re-run after each code change and
 reproduced to six decimals.
 
 % =====================================================================
-\begin{thebibliography}{9}
+\begin{thebibliography}{10}
 
 \bibitem{sombolestan2024}
 M.~Sombolestan and Q.~Nguyen, ``Adaptive-force-based control of dynamic
@@ -987,6 +1093,11 @@ pp.~1855--1860, 2022.
 F.~L.~Lewis, A.~Ye\c{s}ildirek, and K.~Liu, ``Multilayer neural-net robot
 controller with guaranteed tracking performance,'' \emph{IEEE Trans.
 Neural Netw.}, vol.~7, no.~2, pp.~388--399, 1996.
+
+\bibitem{sanner1992}
+R.~M.~Sanner and J.-J.~E.~Slotine, ``Gaussian networks for direct
+adaptive control,'' \emph{IEEE Trans. Neural Netw.}, vol.~3, no.~6,
+pp.~837--863, 1992.
 
 \bibitem{dicarlo2018}
 J.~Di~Carlo, P.~M.~Wensing, B.~Katz, G.~Bledt, and S.~Kim, ``Dynamic
