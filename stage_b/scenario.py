@@ -75,7 +75,13 @@ def run_label(args):
         y = "yseed"
     if getattr(args, "pendulum", None) is not None:
         course = f"pendulum{args.pendulum:g}"
+    if getattr(args, "sponge", None) is not None:
+        course = (f"sponge-tc{args.sponge:g}-m{args.pmass:g}-{args.side}")
+        if args.ppos is None:      # main() fills it later; name it here too
+            y = "ydiag"
     parts = [course, g, y, f"s{args.seed}"]
+    if getattr(args, "m2v", None) is not None:
+        parts.append(f"M2{args.m2v}")
     # Filtered and unfiltered runs must not share a folder.
     if getattr(args, "filter", False):
         parts.append("filtered")
@@ -227,8 +233,17 @@ def run_course(adaptive="none", gamma=None, vx=0.3, T=20.0, course=None,
                terrain=False, obstacles=False,
                live=False, speed=0.0, live_hz=15.0,
                use_filter=False, emag_source="tracking", pendulum=None,
-               load_weights=None, save_weights=None):
+               load_weights=None, save_weights=None,
+               scene=None, model_hook=None, approx_kw=None):
     """Run the course once. Returns (log dict, event list).
+
+    scene      : path of a scene XML to load instead of the course scenes
+                 (flat ground, no finish line), e.g. scene_sponge.xml.
+    model_hook : callable(m) run once right after the model is loaded,
+                 e.g. to set the sponge pad's contact parameters.
+    approx_kw  : extra keyword arguments for the approximator, e.g.
+                 {"activation": "lrelu"} or {"switch_gain": False} for M2.
+    All three default to None, which leaves every existing run unchanged.
 
     pendulum: None or {"L": m, "axis": "x"|"y", "damping": N m s/rad}.
     If given, the payload hangs from a pivot at payload_pos on a pendulum of
@@ -248,8 +263,14 @@ def run_course(adaptive="none", gamma=None, vx=0.3, T=20.0, course=None,
             raise ValueError("pendulum only on flat ground")
         m = mujoco.MjModel.from_xml_path(
             str(find_model_dir() / "scene_pendulum.xml"))
+    elif scene is not None:
+        if terrain or obstacles:
+            raise ValueError("a custom scene is flat ground only")
+        m = mujoco.MjModel.from_xml_path(str(scene))
     else:
         m = mujoco.MjModel.from_xml_path(find_scene_course(terrain, obstacles))
+    if model_hook is not None:
+        model_hook(m)
     # The obstacle scene can be built on terrain or on a flat base; the
     # presence of a heightfield tells which.
     hmax = load_hfield(m) if (terrain or obstacles) else None
@@ -288,6 +309,8 @@ def run_course(adaptive="none", gamma=None, vx=0.3, T=20.0, course=None,
     kw["seed"] = seed
     kw["use_filter"] = bool(use_filter)
     kw["emag_source"] = emag_source
+    if approx_kw:
+        kw.update(approx_kw)
     ctrl = Controller(gait="trot", dt_control=m.opt.timestep,
                       link_masses=masses, link_coms=coms, link_inertias=inert,
                       joint_armature=armature, joint_damping=damping,
@@ -604,6 +627,19 @@ def main():
                     help="hang the payload on a pendulum of length L (m), "
                          "flat ground; run make_pendulum_model.py first. "
                          "Measured setting: 0.04")
+    ap.add_argument("--sponge", type=float, default=None, metavar="TC",
+                    help="robot on the 8 cm foam of make_sponge_model.py; "
+                         "TC = solref timeconst of the foam (0.02 = rigid "
+                         "control arm, 0.05 / 0.08 = foam levels). "
+                         "Payload appears at t = 4 s; see --payload-mass/--side")
+    ap.add_argument("--payload-mass", dest="pmass", type=float, default=3.0,
+                    help="payload mass for --sponge (kg)")
+    ap.add_argument("--side", choices=["left", "right"], default="left",
+                    help="diagonal of the payload for --sponge")
+    ap.add_argument("--m2-variant", dest="m2v", default=None,
+                    choices=["c", "L"],
+                    help="M2 as Patil et al. specify it: c = tanh with a "
+                         "constant gain, L = LReLU with the switched gain")
     ap.add_argument("--save-weights", dest="save_weights", default=None,
                     help="save the final approximator weights (.npy)")
     ap.add_argument("--load-weights", dest="load_weights", default=None,
@@ -626,6 +662,23 @@ def main():
     course = (terrain_course() if (args.terrain or args.obstacles
                                    or args.pendulum is not None)
               else default_course())
+    sponge_kw = {}
+    if args.sponge is not None:
+        from make_sponge_model import SCENE_DST, RIGID, soft_params, hook_for
+        pad = soft_params(args.sponge)
+        sponge_kw = dict(scene=find_model_dir() / SCENE_DST,
+                         model_hook=hook_for(pad))
+        course = [(4.0, "payload", args.pmass,
+                   f"PAYLOAD {args.pmass:g} kg ({args.side} diagonal)")]
+        if args.ppos is None:
+            args.ppos = [0.12, 0.06 if args.side == "left" else -0.06, 0.06]
+        if args.T == 20.0:
+            args.T = 32.0
+        print(f"\nFOAM 8 cm over the whole course, solref timeconst {pad['solref'][0]}"
+              + ("  (rigid control arm)" if pad is RIGID else ""))
+    if args.m2v is not None:
+        sponge_kw["approx_kw"] = ({"switch_gain": False} if args.m2v == "c"
+                                  else {"activation": "lrelu"})
     if args.terrain and not args.obstacles and args.T < 25.0:
         args.T = 35.0      # finish at 8.0 m; ~27 s at the measured 0.297 m/s
     if args.obstacles:
@@ -655,7 +708,8 @@ def main():
     pos = (np.array(args.ppos, float) if args.ppos is not None
            else random_payload_pos(np.random.default_rng(args.seed)))
     if args.ppos is not None:
-        mx, my = 3.0 * 9.81 * abs(pos[0]), 3.0 * 9.81 * abs(pos[1])
+        pm = args.pmass if args.sponge is not None else 3.0
+        mx, my = pm * 9.81 * abs(pos[0]), pm * 9.81 * abs(pos[1])
         print(f"\nPAYLOAD POSITION GIVEN: {np.round(pos, 4).tolist()} m")
         print(f"  pitch moment {mx:.2f} N.m,  roll moment {my:.2f} N.m")
         if abs(pos[1]) < 0.01:
@@ -677,7 +731,8 @@ def main():
                            pendulum=(None if args.pendulum is None else
                                      {"L": args.pendulum, "axis": "x"}),
                            load_weights=args.load_weights,
-                           save_weights=args.save_weights)
+                           save_weights=args.save_weights,
+                           **sponge_kw)
         rows = segment_stats(L, course, args.T)
         print_segments(rows)
         st = ("FELL %.2fs" % L["fell"]) if L["fell"] is not None else (

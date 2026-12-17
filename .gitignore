@@ -66,3 +66,10 @@ env/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Dec 17 working notes and logs (kept locally)
+GOREV_17_ARALIK.md
+MANIFEST_17_ARALIK.txt
+RAPOR_17_ARALIK.md
+RAPOR_METINLERI_17_ARALIK.md
+stage_b/loglar/
