@@ -6,8 +6,9 @@
 # git clone https://github.com/google-deepmind/mujoco_menagerie.git
 mujoco_menagerie/
 
-# ---------- Videos ----------
+# ---------- Videos / screenshots ----------
 videos/
+Scerenshots/
 *.mp4
 *.avi
 *.mov
@@ -32,9 +33,7 @@ obstacle_zone.json
 !stage_b/report/figures/
 !stage_b/report/figures/*.pdf
 
-# ---------- Notes / drafts / analysis write-ups ----------
-stage_b/bulgular.md
-stage_b/report/report_outline.md
+# ---------- Local tool settings ----------
 CLAUDE.md
 .claude/
 
@@ -66,10 +65,3 @@ env/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Dec 17 working notes and logs (kept locally)
-GOREV_17_ARALIK.md
-MANIFEST_17_ARALIK.txt
-RAPOR_17_ARALIK.md
-RAPOR_METINLERI_17_ARALIK.md
-stage_b/loglar/
