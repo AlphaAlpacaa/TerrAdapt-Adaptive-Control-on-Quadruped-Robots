@@ -15,7 +15,7 @@ import numpy as np
 
 from a1_params import (COM_OFFSET, Z_NOMINAL, Z_COM_NOMINAL, Q_NOMINAL,
                        LEGS, R_FOOT)
-from a1_kinematics import foot_position, foot_jacobian
+from a1_kinematics import foot_position
 from gait import footstep_target, GaitScheduler, bezier_swing
 
 

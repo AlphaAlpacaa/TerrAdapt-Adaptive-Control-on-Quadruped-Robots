@@ -1,110 +1,80 @@
 """
-Adaptive layer: L1-type state predictor + body-level disturbance estimate.
+[KEY 2] Adaptive layer: state predictor + Lyapunov eq. + driving signal s.
 
-Architecture (adaptive force control of Sombolestan & Nguyen):
+    ref ----------------> MPC <------ theta_hat
+    x   -----+-----------> |              ^
+             |             v              |
+             |        foot forces F       |
+             v             |              |
+         PREDICTOR <-------+              |
+             |                            |
+     e_tilde = xhat - x                   |
+             |                            |
+     s = -E'P*e_tilde ---> M0I/M0/M0F/M1/M2 (approximators_b.py)
 
-    command -> reference trajectory ----+
-                                        v
-    state -------------------------> M P C <--- theta_hat (affine term)
-      |                                 |
-      |                                 v
-      |                           foot forces F
-      |                                 |
-      +---> STATE PREDICTOR <-----------+
-                 |
-            e_tilde = xhat - x
-                 |
-            s = -E^T P e_tilde
-                 |
-          M0I / M0 / M0F / M1 / M2  ->  theta_hat  -> back to the MPC
+Where the law comes from:
+    real robot : x_dot    = A*x + B*u + E*theta
+    predictor  : xhat_dot = A*xhat + B*u + E*theta_hat - lam*(xhat - x)
+    subtract   : e_tilde_dot = Ac*e_tilde + E*Delta
+                 Ac = A - lam*I ,  Delta = theta_hat - theta
 
-Why the predictor error and not the tracking error: with the predictor the
-adaptation is decoupled from tracking performance (the main idea of L1
-adaptive control). e_tilde only says how far the model deviates from
-reality; the tracking error also depends on the reference, MPC weights and
-constraints.
+    V    = e_tilde'*P*e_tilde + (1/gamma)*Delta'*Delta
+    Vdot = -e_tilde'*Qp*e_tilde
+           + 2*Delta'*(E'P*e_tilde) + (2/gamma)*Delta'*theta_hat_dot
+    choose theta_hat_dot = -gamma*E'P*e_tilde = gamma*s
+      -> last two terms cancel, Vdot = -e_tilde'*Qp*e_tilde <= 0
 
-Derivation
-----------
-    plant     : xdot     = A x + B u + E theta
-    predictor : xhat_dot = A xhat + B u + E theta_hat - Lambda (xhat - x)
+Why e_tilde and not the tracking error: e_tilde only shows how wrong the
+model is. Tracking error also depends on the ref., MPC weights, constraints.
 
-    e_tilde_dot = (A - Lambda) e_tilde + E Delta,     Delta = theta_hat - theta
-    A_c = A - Lambda Hurwitz, P > 0 solves A_c^T P + P A_c = -Q_p
-
-    V    = e_tilde^T P e_tilde + (1/gamma) Delta^T Delta
-    Vdot = -e_tilde^T Q_p e_tilde + 2 Delta^T (E^T P e_tilde)
-           + (2/gamma) Delta^T theta_hat_dot
-    theta_hat_dot = -gamma E^T P e_tilde  ->  Vdot = -e_tilde^T Q_p e_tilde <= 0
-
-Driving signal s = -E^T P e_tilde in R^6; each approximator distributes s
-over its own parameters (approximators_b.py).
-
-Limitations
------------
-1. theta is assumed constant. If it varies, Vdot gains -2/gamma Delta^T
-   theta_dot and the result is uniform ultimate boundedness; the
-   projection keeps the estimate bounded.
-2. P is solved once at psi = 0. A depends on psi only through
-   Theta_dot = R_z^T omega, which Lambda dominates; verify_adaptive.py
-   checks P over a range of psi.
-3. theta_hat collects everything the SRB model misses (including its
-   small-angle error), not only the terrain.
+Limits:
+  - theta assumed constant. If it changes we only get UUB (bounded error),
+    not convergence to 0.
+  - P is solved once, for yaw = 0 (test 7 in verify_adaptive.py checks the
+    other yaw angles).
+  - theta_hat collects everything the SRB model misses, not only terrain.
 """
 
 import numpy as np
 
 from a1_params import MASS_TOTAL, I_COMPOSITE, GRAVITY, Z_COM_NOMINAL
 from srb_dynamics import (continuous_matrices, disturbance_matrix,
-                          N_STATE, N_INPUT)
+                          N_STATE)
 import approximators_b as ap
 
 
-# ---------------------------------------------------------------------------
-# Lyapunov equation:  A_c^T P + P A_c = -Q_p
-# ---------------------------------------------------------------------------
+# ------------------ Lyapunov equation:  Ac'P + P*Ac = -Qp ------------------
 
 def solve_lyapunov(A_c, Q_p):
     """
-    Solve the continuous Lyapunov equation explicitly.
-
-    With column-major vec:
-        vec(A_c^T P) = (I kron A_c^T) vec(P),  vec(P A_c) = (A_c^T kron I) vec(P)
-    so (I kron A_c^T + A_c^T kron I) vec(P) = -vec(Q_p): a 169-unknown
-    linear system for a 13x13 P.
+    Solves Ac'P + P*Ac = -Qp for P, without scipy's ready function.
+    vec() both sides -> normal linear system (13*13 = 169 unknowns):
+        (I kron Ac' + Ac' kron I) * vec(P) = -vec(Qp)
     """
     n = A_c.shape[0]
     I = np.eye(n)
     M = np.kron(I, A_c.T) + np.kron(A_c.T, I)
-    p = np.linalg.solve(M, -Q_p.ravel(order="F"))
+    p = np.linalg.solve(M, -Q_p.ravel(order="F"))   # "F" = column-wise vec
     P = p.reshape((n, n), order="F")
-    return 0.5 * (P + P.T)          # enforce symmetry
+    return 0.5 * (P + P.T)          # clean the rounding, P must be symmetric
 
 
 def lyapunov_residual(A_c, P, Q_p):
-    """||A_c^T P + P A_c + Q_p|| -- to check the solution."""
+    """Put P back in the eq., should be ~0."""
     return float(np.linalg.norm(A_c.T @ P + P @ A_c + Q_p))
 
 
-# ---------------------------------------------------------------------------
-# Feature vector
-# ---------------------------------------------------------------------------
-
-# Features: body velocity (3), angular velocity (3), roll/pitch (2), height
-# relative to the estimated terrain (1), gait phase (2: sin and cos).
+# ------------------ features (inputs of RBF / DNN / M0F) -------------------
 #
-# Position (x, y) is deliberately excluded so the networks cannot memorise
-# the course. The phase is included because the dominant disturbance
-# oscillates within the gait cycle: the swing legs produce about
-# +-1.4 m/s^2 of phase-dependent body acceleration around a mean of
-# -1.63 m/s^2. Leaving the phase out would make the comparison structurally
-# favour M0. sin/cos are used because the raw phase jumps from 1 to 0.
+# x, y position is NOT here, otherwise the NN could memorise the course.
+# Gait phase is here because the swing legs shake the body every step (about
+# +-1.4 m/s^2 around a mean of -1.63), without it M0 would have an unfair
+# advantage. sin/cos because the raw phase jumps 1 -> 0.
 FEATURE_NAMES = ["vx", "vy", "vz", "wx", "wy", "wz", "roll", "pitch",
                  "dz", "sin_phi", "cos_phi"]
 N_FEATURE = len(FEATURE_NAMES)
 
-# Normalisation so every feature is O(1); required because the RBF centres
-# are placed in the box [-1.5, 1.5].
+# divide by these -> every feature ~O(1) (RBF centres are in [-1.5, 1.5])
 FEATURE_SCALE = np.array([0.5, 0.3, 0.2,      # m/s
                           1.0, 1.0, 1.0,      # rad/s
                           0.15, 0.15,         # rad
@@ -114,61 +84,43 @@ FEATURE_SCALE = np.array([0.5, 0.3, 0.2,      # m/s
 
 def features(x, phase=0.0, terrain_h=0.0):
     """
-    Feature vector (11,) from the SRB state and the gait phase.
+    xi (11x1) from the state x.
+    phase: gait phase 0..1 (FR leg), terrain_h: estimated ground height (m)
 
-    phase     : gait phase in [0, 1) (FR leg as reference)
-    terrain_h : estimated local terrain height (m)
-
-    The height feature must be relative to the terrain. An earlier version
-    used the absolute body height; on the 0.19 m plateau that scales to
-    9.2, far outside the RBF centre box, so all 64 Gaussians were ~1e-13
-    and M1 reduced to its bias term on 55% of the course.
+    Height must be relative to the ground! With the absolute height, on the
+    0.19 m plateau the scaled value was 9.2, all gaussians ~0 and M1 was
+    just its bias on 55% of the course.
     """
     x = np.asarray(x, float)
     ph = 2.0 * np.pi * float(phase)
-    return np.array([x[6], x[7], x[8],
-                     x[9], x[10], x[11],
-                     x[3], x[4],
+    return np.array([x[6], x[7], x[8],          # vx vy vz
+                     x[9], x[10], x[11],        # wx wy wz
+                     x[3], x[4],                # roll pitch
                      x[2] - float(terrain_h) - Z_COM_NOMINAL,
                      np.sin(ph), np.cos(ph)])
 
 
-# ---------------------------------------------------------------------------
-# Adaptive layer
-# ---------------------------------------------------------------------------
+# ------------------ the adaptive layer itself ------------------------------
 
 class AdaptiveLayer:
     """
-    State predictor + approximator.
+    Predictor + one of the approximators. step() is called every 2 ms.
 
-    kind        : "none" | "M0I" | "M0" | "M0F" | "M1" | "M2"
-    lam         : predictor gain, Lambda = lam * I (1/s)
-    q_vel       : weight of Q_p on the velocity / angular-velocity blocks
-    theta_max   : norm bound on theta_hat
-    use_filter  : low-pass filter C(s) on (paper Eqs. 33/45)
-    omega_n     : C(s) natural frequency (paper Table I: 60 rad/s)
-    zeta        : C(s) damping ratio (paper Table I: 0.7)
-    emag_source : regressor magnitude: "tracking" = ||e|| (paper Eqs.
-                  27/30, default) or "prediction" = ||e_tilde|| (first
-                  version; creates a gamma*||e_tilde||^2 feedback loop)
+    kind        : "none", "M0I", "M0", "M0F", "M1", "M2"
+    lam         : predictor gain (Lambda = lam*I)
+    q_vel       : Qp weight on the velocity states
+    theta_max   : max ||theta_hat||
+    emag_source : "tracking" -> ||e|| like the paper (eq. 27/30)
+                  "prediction" -> ||e_tilde||, my first version, worse
+    use_filter  : C(s) low-pass of the paper (eq. 33/45), wn = omega_n
 
-    Low-pass filter C(s) -- off by default, by measurement
-    -------------------------------------------------------
-        u_a = -C(s) theta_hat,   C(s) = wn^2 / (s^2 + 2 zeta wn s + wn^2)
-
-    In the paper's MPC version the filtered u_a also enters the prediction
-    model as a constant residual (Eqs. 50-52), i.e. the same channel as
-    here. Measured over 54 runs (sweep_robust.py --filter-compare):
-
-        gain     C(s) off   C(s) on
-         100       8/9        6/9
-         300       9/9        6/9
-        1000       3/9        3/9
-
-    The filter never helps. The mechanism is not isolated; the candidate
-    difference is the MPC rate (paper 300 Hz, here 50 Hz). When on, the
-    filter is applied only to the copy sent to the MPC; the predictor sees
-    the raw theta_hat, otherwise the Lyapunov cross term does not cancel.
+    C(s) is OFF because I measured it (completed runs, 54 runs total,
+    sweep_robust.py --filter-compare):
+        gamma   off   on
+         100    8/9   6/9
+         300    9/9   6/9
+        1000    3/9   3/9
+    Reason not clear, maybe because the paper's MPC is 300 Hz and mine 50 Hz.
     """
 
     def __init__(self, kind="M0", lam=20.0, q_pos=1.0, q_vel=10.0,
@@ -188,7 +140,7 @@ class AdaptiveLayer:
             raise ValueError("emag_source: 'tracking' or 'prediction'")
         self.emag_source = emag_source
 
-        # --- A_c and P, once at psi = 0 --------------------------------
+        # Ac and P: solved only once, yaw = 0, nominal standing feet
         feet0 = np.array([[0.183, -0.132, 0.0], [0.183, 0.132, 0.0],
                           [-0.183, -0.132, 0.0], [-0.183, 0.132, 0.0]])
         A0, _ = continuous_matrices(0.0, feet0, np.array([0.0, 0.0, 0.25]),
@@ -196,62 +148,57 @@ class AdaptiveLayer:
         self.A0 = A0
         self.A_c = A0 - lam * np.eye(N_STATE)
         q = np.full(N_STATE, q_pos)
-        q[6:12] = q_vel          # E enters only these rows
-        q[12] = 1e-3             # gravity state: conditioning only
+        q[6:12] = q_vel          # theta acts only on these rows
+        q[12] = 1e-3             # gravity state, just so Qp > 0
         self.Q_p = np.diag(q)
         self.P = solve_lyapunov(self.A_c, self.Q_p)
         self.E = disturbance_matrix(mass, self.I_body, 0.0)
-        self.EtP = self.E.T @ self.P          # (6, 13), s = -EtP e_tilde
+        self.EtP = self.E.T @ self.P          # E'P, 6x13
 
-        # --- approximator ----------------------------------------------
+        # pick the approximator
         if kind == "none":
             self.approx = None
         else:
             kw = dict(seed=seed)
             if kind in ("M1", "M2"):
-                kw["scale"] = FEATURE_SCALE
+                kw["scale"] = FEATURE_SCALE      # only the networks need it
             kw.update(approx_kw)
             self.approx = ap.make(kind, N_FEATURE, **kw)
 
         self.xhat = None
-        self.theta = np.zeros(ap.N_THETA)       # raw estimate -> predictor
-        self.theta_mpc = np.zeros(ap.N_THETA)   # (filtered) -> MPC
-        self._cf_y = np.zeros(ap.N_THETA)       # C(s) state: output
-        self._cf_v = np.zeros(ap.N_THETA)       # C(s) state: output derivative
+        self.theta = np.zeros(ap.N_THETA)       # raw one, for the predictor
+        self.theta_mpc = np.zeros(ap.N_THETA)   # the one the MPC gets
+        self._cf_y = np.zeros(ap.N_THETA)       # C(s) states: y
+        self._cf_v = np.zeros(ap.N_THETA)       # ... and dy/dt
         self.e_tilde = np.zeros(N_STATE)
         self.e_track = np.zeros(N_STATE)
         self.s = np.zeros(ap.N_THETA)
         self.vdot = 0.0
         self._pending = None
 
-    # -----------------------------------------------------------------
     def reset(self, x0):
         self.xhat = np.asarray(x0, float).copy()
         self._cf_y[:] = 0.0
         self._cf_v[:] = 0.0
-        # Warm start: weights are applied AFTER the reset so it cannot
-        # overwrite them.
+        # warm start: load the old weights after the reset
         if self._pending is not None and self.approx is not None:
             self.approx.set_weights(self._pending)
             self._pending = None
 
     def load_weights(self, w):
-        """Load weights; applied at the first reset() if not started yet."""
+        """Warm start. If the run did not start yet, waits for reset()."""
         if self.approx is None:
             raise ValueError("no adaptation -- no weights to load")
         self._pending = np.asarray(w, dtype=np.float64).copy()
-        if self.xhat is not None:          # already running: apply now
+        if self.xhat is not None:          # already running
             self.approx.set_weights(self._pending)
             self._pending = None
 
-    # -----------------------------------------------------------------
     def _apply_filter(self, th, dt):
         """
-        C(s) = wn^2 / (s^2 + 2 zeta wn s + wn^2), per channel.
-
-        State space y' = v, v' = wn^2 (th - y) - 2 zeta wn v, integrated
-        with semi-implicit Euler (v first, then y); explicit Euler is close
-        to its stability limit at wn*dt = 0.12.
+        C(s) = wn^2 / (s^2 + 2*zeta*wn*s + wn^2)
+        as states:  y' = v ,  v' = wn^2*(th - y) - 2*zeta*wn*v
+        v is updated first (semi-implicit), plain Euler was close to unstable
         """
         wn, z = self.omega_n, self.zeta
         self._cf_v += dt * (wn * wn * (th - self._cf_y)
@@ -259,18 +206,16 @@ class AdaptiveLayer:
         self._cf_y += dt * self._cf_v
         return self._cf_y.copy()
 
-    # -----------------------------------------------------------------
     def step(self, x, u, foot_pos, dt=None, phase=0.0, terrain_h=0.0,
              e_track=None):
         """
-        One control step: advance the predictor, measure the error, adapt
-        the weights, return the new theta_hat.
-
-        x        : (13,) measured state
-        u        : (12,) foot forces APPLIED in the previous step
-        foot_pos : (4,3) foot positions in the world frame (for B)
-        phase    : gait phase in [0, 1)
-        e_track  : (13,) tracking error x - x_d (regressor magnitude)
+        One step (2 ms):
+          1) e_tilde = xhat - x ,  s = -E'P*e_tilde
+          2) w = w + dt*w_dot             (w_dot from the approximator)
+          3) theta_hat = new estimate, limited to theta_max
+          4) xhat = xhat + dt*xhat_dot
+        x: state (13), u: foot forces of the previous step (12),
+        foot_pos: 4x3 world, e_track: x - x_ref
         """
         dt = self.dt if dt is None else dt
         x = np.asarray(x, float)
@@ -282,52 +227,49 @@ class AdaptiveLayer:
         psi = x[5]
         A, B = continuous_matrices(psi, foot_pos, x[0:3], self.mass, self.I_body)
 
-        # --- predictor error and driving signal ----------------------
+        # 1) predictor error -> driving signal
         self.e_tilde = self.xhat - x
         self.s = -(self.EtP @ self.e_tilde)
 
-        # Regressor magnitude. The paper uses two separate signals:
-        # e_tilde gives the adaptation direction (Eq. 41, -B^T P e_tilde)
-        # and ||e|| the regressor magnitude (Eqs. 27/30). Using ||e_tilde||
-        # for both closes a quadratic loop gamma*||e_tilde||^2
-        # (M0, gamma=1000: 0/3 with ||e_tilde||, 3/3 with ||e||).
+        # ||e|| for M0/M0F. Must be the TRACKING error: with ||e_tilde|| the
+        # update has gamma*||e_tilde||^2 in it and blows up
+        # (M0, gamma=1000: 0/3 runs ok, with ||e||: 3/3)
         if e_track is not None:
             self.e_track = np.asarray(e_track, float)
         if self.emag_source == "tracking" and e_track is not None:
-            emag = float(np.linalg.norm(self.e_track[0:12]))
+            emag = float(np.linalg.norm(self.e_track[0:12]))   # w/o gravity state
         else:
             emag = float(np.linalg.norm(self.e_tilde))
 
-        # --- weight adaptation (explicit Euler; dt = 2 ms) -------------
+        # 2) update the weights (Euler)
         w = self.approx.pack()
         xi = features(x, phase, terrain_h)
         wdot = self.approx.adapt_rate(xi, self.s, emag)
         self.approx.unpack(w + dt * wdot)
 
-        # --- new estimate, norm bound ----------------------------------
+        # 3) new theta_hat, cut if too big
         th = self.approx.estimate(xi, emag)
         nrm = np.linalg.norm(th)
         if nrm > self.theta_max:
             th = th * (self.theta_max / nrm)
         self.theta = th
 
-        # --- C(s): only the copy sent to the MPC is filtered ----------
+        # only the MPC copy is filtered, predictor needs the raw one
+        # (otherwise the cross term in Vdot does not cancel)
         self.theta_mpc = self._apply_filter(th, dt) if self.use_filter else th.copy()
 
-        # --- advance the predictor (explicit Euler) --------------------
-        # The predictor sees the RAW theta_hat, never the filtered one.
+        # 4) predictor:  xhat_dot = A*xhat + B*u + E*theta_hat - lam*e_tilde
         xhat_dot = (A @ self.xhat + B @ np.asarray(u, float)
                     + self.E @ self.theta - self.lam * self.e_tilde)
         self.xhat = self.xhat + dt * xhat_dot
-        self.xhat[12] = GRAVITY          # gravity state is constant
+        self.xhat[12] = GRAVITY          # g does not change
 
-        # --- error part of V and the guaranteed part of Vdot ----------
+        # Vdot = -e_tilde'*Qp*e_tilde, only for logging
         self.vdot = -float(self.e_tilde @ self.Q_p @ self.e_tilde)
         return self.theta_mpc
 
-    # -----------------------------------------------------------------
     def lyapunov(self):
-        """V = e_tilde^T P e_tilde + weight part."""
+        """V = e_tilde'*P*e_tilde + ||w||^2/gamma  -> (total, error, weights)"""
         ve = float(self.e_tilde @ self.P @ self.e_tilde)
         vw = 0.0 if self.approx is None else self.approx.lyapunov_weight_term()
         return ve + vw, ve, vw

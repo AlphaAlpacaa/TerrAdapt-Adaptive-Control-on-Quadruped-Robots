@@ -151,11 +151,6 @@ def smooth(y, n):
     return np.convolve(y, k, mode="same")
 
 
-def label_end(ax, t, y, txt, col, dy=0.0):
-    ax.text(t[-1] + 0.6, y[-1] + dy, txt, color=INK, fontsize=6.5, va="center")
-    ax.plot([t[-1]], [y[-1]], "o", ms=3, color=col)
-
-
 def fig_baseline():
     """Combined course, gamma=300, seed 0: progress and pitch."""
     meth = ["none", "M0", "M1", "M2"]
@@ -252,7 +247,7 @@ def fig_pendulum_trace():
 
 
 def fig_course():
-    """Schematic height profile of the combined course (bulgular.md, Sec. A)."""
+    """Schematic height profile of the combined course."""
     x = np.linspace(0, 11.2, 2000)
     h = np.zeros_like(x)
     up = (x >= 1.5) & (x < 3.2)

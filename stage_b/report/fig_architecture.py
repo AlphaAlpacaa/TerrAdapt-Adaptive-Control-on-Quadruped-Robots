@@ -178,8 +178,8 @@ def fig_maps():
     x0, w, gap = 22.5, 18.4, 1.3
     for i, (m, n, f, note) in enumerate(rows):
         cx = x0 + w / 2 + i * (w + gap)
-        b = box(ax, cx, 12.5, w, 17, "", fc=AFILL, ec=COL[m], lw=1.1,
-                dashed=True)
+        box(ax, cx, 12.5, w, 17, "", fc=AFILL, ec=COL[m], lw=1.1,
+            dashed=True)
         ax.text(cx, 18.6, f"{m} ({n})", ha="center", fontsize=6.8,
                 fontweight="bold", color=INK)
         ax.text(cx, 12.6, f, ha="center", va="center", fontsize=5.6,

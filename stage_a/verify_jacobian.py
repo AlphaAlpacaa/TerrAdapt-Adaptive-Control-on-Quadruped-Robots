@@ -1,22 +1,14 @@
 """
-Lb-DNN uyarlama kuralinin DOGRULUK testi.
+[KEY 5] Lb-DNN guncelleme kurali dogru mu kodlandi?
 
-Patil & Dixon'in uyarlama kurali (denklem 7-8) su Jacobian'i kullanir:
+Kural (Patil denk. 7-8) su turevi kullaniyor:
+    Lambda_j = Omega_j * kron(I, v_j')  =  d Phi / d vec(Vj)   olmali
 
-    Lambda_j = Omega_j * (I_{L_{j+1}} kron v_j^T)
+Bu esitlik bozuksa Vdot'taki capraz terim gitmez, ispat da gecmez.
+Test: Lambda_j'yi sonlu farkla karsilastir,  (Phi(V+h) - Phi(V-h)) / 2h.
+En kolay yapilan hatalar: vec sirasi (satir/sutun) ve kron'un sirasi.
 
-ve Lyapunov analizinde bu terimin
-    d Phi / d vec(V_j)
-ile ayni olmasi gerekir -- cunku Lyapunov turevindeki capraz terim
-    e^T * (d Phi / d vec(V_j)) * vec(V_j_tilde)
-uyarlama kuraliyla tam olarak gotrulur.
-
-Bu dosya Lambda_j'yi SONLU FARKLARLA hesaplanan gercek Jacobian ile karsilastirir.
-Eslesmiyorsa kural yanlis kodlanmistir (en sik hata: vec(.) satir/sutun
-onceligi ya da Kronecker carpiminin sirasi).
-
-Bu test, agi quadruped'e tasimadan once calistirilmasi gereken tek testtir:
-quadruped icinde bir isaret hatasini bulmak gunler alir, burada saniyeler.
+Robota gecmeden once bunu calistir: hata robotta aranirsa cok zor bulunur.
 """
 
 import numpy as np
@@ -24,11 +16,11 @@ from approximators import M2_LbDNN
 
 
 def numeric_jacobian(net, xd, j, eps=1e-6):
-    """d Phi / d vec(V_j), satir-oncelikli vec, merkezi fark."""
+    """Sayisal: her agirligi +-eps oynat, cikisa bak."""
     V0 = net.V[j].copy()
     rows, cols = V0.shape
     J = np.zeros((net.n, rows * cols))
-    flat = V0.ravel().copy()          # satir-oncelikli (C duzeni)
+    flat = V0.ravel().copy()          # satir satir
     for idx in range(rows * cols):
         up = flat.copy(); up[idx] += eps
         dn = flat.copy(); dn[idx] -= eps
@@ -42,14 +34,13 @@ def numeric_jacobian(net, xd, j, eps=1e-6):
 
 
 def analytic_jacobian(net, xd, j):
-    """Makalenin Lambda_j'si, satir-oncelikli vec duzenine cevrilmis."""
+    """Formul: Lambda_j = kron(Omega_j, v_j')"""
     _, _, phi_list, dphi_list, xda = net._forward(xd)
-    Omega = net._omega(j, phi_list, dphi_list)      # (n, L_{j+1})
-    v = xda if j == 0 else phi_list[j - 1]          # R^{L_j}
-    Lam = np.kron(Omega, v.reshape(1, -1))          # (n, L_{j+1}*L_j)
+    Omega = net._omega(j, phi_list, dphi_list)
+    v = xda if j == 0 else phi_list[j - 1]
+    Lam = np.kron(Omega, v.reshape(1, -1))
 
-    # Lam sutunlari (L_{j+1}, L_j) sirasinda; V_j ise (L_j, L_{j+1}).
-    # Satir-oncelikli vec(V_j) ile eslestirmek icin sutunlari yeniden sirala.
+    # kron Vj' sirasinda, sayisal olan Vj sirasinda -> sutunlari cevir
     n = net.n
     Lj, Ljp1 = net.L[j], net.L[j + 1]
     Lam = Lam.reshape(n, Ljp1, Lj).transpose(0, 2, 1).reshape(n, Lj * Ljp1)

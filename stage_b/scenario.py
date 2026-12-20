@@ -33,7 +33,7 @@ import time
 import numpy as np
 import mujoco
 
-from a1_params import LEGS, GRAVITY, MASS_TOTAL
+from a1_params import GRAVITY
 from controller import Controller
 from run_walk import (quat_to_R, euler_zyx, read_state, foot_geom_ids,
                       read_joint_params)

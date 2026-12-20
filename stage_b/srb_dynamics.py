@@ -86,39 +86,39 @@ def continuous_matrices(psi, foot_pos, com_pos, mass=MASS_TOTAL, I_body=None):
     return A, B
 
 
+# ===========================================================================
+# [KEY 4] where theta enters the model:   x_dot = A*x + B*u + E*theta
+# ===========================================================================
+
 def disturbance_matrix(mass=MASS_TOTAL, I_body=None, psi=0.0):
     """
-    Input matrix E (13, 6) of the unknown body-level ACCELERATION residual:
+    E (13x6).  theta = [ax ay az  alx aly alz]   (m/s^2, rad/s^2)
 
-        theta = [a_x, a_y, a_z, alpha_x, alpha_y, alpha_z]   (m/s^2, rad/s^2)
+        p_ddot = sum(f)/m + g       + a      -> rows 6:9
+        w_dot  = inv(I)*sum(r x f)  + al     -> rows 9:12
 
-        pddot    = (1/m) sum f_i + g      + a_dist        -> rows 6:9
-        omegadot = I_w^-1 sum r_i x f_i   + alpha_dist    -> rows 9:12
-
-    so E = [[0_(6x6)], [I_3, 0], [0, I_3], [0]] and xdot = A x + B u + E theta.
-
-    Why acceleration and not a wrench: with a wrench, E = [(1/m) I; I_w^-1]
-    and the singular values of the observability matrix E^T P (A-Lambda)^-1 E
-    are [0.63, 0.093, 0.078, 8.1e-5, 8.1e-5, 8.1e-5] (condition number
-    7832): one gain adapts the force channels ~8000x faster than the moment
-    channels. In acceleration units both blocks of E are identity and the
-    condition number is ~1. wrench_from_accel() converts back for reporting.
+    Why acceleration and not force/moment: with a wrench E = [1/m; inv(I)]
+    and one gamma learns the forces ~8000x faster than the moments (cond.
+    number of E'P*inv(A-Lam)*E = 7832). With acceleration E is just identity
+    blocks and cond. number ~1, so a single gamma works.
+    (mass, I_body, psi are not used anymore, kept for the same call)
     """
     E = np.zeros((N_STATE, 6))
-    E[6:9, 0:3] = np.eye(3)
-    E[9:12, 3:6] = np.eye(3)
+    E[6:9, 0:3] = np.eye(3)       # lin. acc
+    E[9:12, 3:6] = np.eye(3)      # ang. acc
     return E
 
 
 def wrench_from_accel(theta, mass=MASS_TOTAL, I_body=None, psi=0.0):
     """
-    Acceleration residual -> body wrench (for reporting):
-        f = m * a  (N),   m_wrench = I_w * alpha  (N m)
+    Back to force/moment, only for printing:  f = m*a ,  M = I*al
     """
     theta = np.asarray(theta, float)
     f = mass * theta[0:3]
     tau = world_inertia(psi, I_body) @ theta[3:6]
     return np.concatenate([f, tau])
+
+# ===================== end of [KEY 4] =======================================
 
 
 def discretize(A, B, dt, E=None):
@@ -127,9 +127,9 @@ def discretize(A, B, dt, E=None):
 
         expm( [[A, B], [0, 0]] * dt ) = [[Ad, Bd], [0, I]]
 
-    If E is given, [B, E] is treated as one input matrix so that Bd and Ed
-    come from the same ZOH (approximating Ed by E*dt accumulates error over
-    the horizon). Returns (Ad, Bd) or (Ad, Bd, Ed).
+    [KEY 4] With E: same trick, theta is treated like one more input, so Ed
+    comes out of the same expm (Ed = E*dt would add up error over the
+    horizon). Returns (Ad, Bd) or (Ad, Bd, Ed).
     """
     n, m = A.shape[0], B.shape[1]
     if E is None:

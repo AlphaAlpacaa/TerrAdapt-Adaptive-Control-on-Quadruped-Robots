@@ -35,8 +35,10 @@ passed, including V̇ ≤ 0 for every layer.
 
 ### Key findings
 
-- **Adaptation is necessary.** Without it the robot stalls at 9.01 m and never
-  finishes the combined course.
+- **Adaptation is necessary.** With the payload shifted by up to ±2 mm, the
+  robot without adaptation stalls on the combined course in most runs (19 of 27
+  over three simulator/solver versions); with integral action alone (M0I,
+  γ = 300) it completes all 27.
 - At a well-chosen gain, **no scenario separated the methods** by success or
   failure.
 - **Better estimation ≠ better control.** The best estimator was not the best
@@ -104,7 +106,6 @@ Read `stage_b/` in this order; each group depends only on the ones above it.
 | `frozen_vs_adaptive.py` | Why keep the Lyapunov law: an unannounced plant change, frozen vs adaptive vs anchored |
 | `verify_jacobian.py` | The Kronecker update rule Λⱼ vs finite differences — the proof that Eqs. (7)/(8) are coded right |
 | `generalization.py` | The discriminating test: does the network transfer to an unseen trajectory? Where this project's central finding was first seen |
-| `ablation.py` | With and without `k_s sgn(e)` — the paper's own table removes it |
 | `make_figure.py` | Stage A summary figure |
 
 ### stage_b — 1 · robot physics (3 files)
@@ -112,7 +113,7 @@ Read `stage_b/` in this order; each group depends only on the ones above it.
 | File | What it is |
 |---|---|
 | `a1_params.py` | Mass, inertia, link lengths. All read from the model; tuned values marked `TUNED` |
-| `extract_a1.py`, `extract_a1_2.py` | One-time dumps that read those values out of MuJoCo Menagerie. Their output is frozen into `a1_params.py` |
+| `legacy/extract_a1.py`, `legacy/extract_a1_2.py` | One-time dumps (now in `stage_b/legacy/`) that read those values out of MuJoCo Menagerie. Their output is frozen into `a1_params.py` |
 | `a1_kinematics.py` | Forward kinematics and the analytic Jacobian, derived by hand |
 | `srb_dynamics.py` | The 13-state single-rigid-body model and its discretisation. **The transpose fix to T-RO Eq. (2) lives here** |
 
@@ -150,7 +151,7 @@ Read `stage_b/` in this order; each group depends only on the ones above it.
 | `scenario.py` | **The main runner.** One course run with scheduled events, segment statistics. Every sweep calls it; the videos were recorded with it |
 | `run_walk.py` | Plain walking run plus the state-reading helpers `scenario.py` uses |
 
-### stage_b — 6 · experiments (7 files)
+### stage_b — 6 · experiments (8 files)
 
 Each one's decision rule is in its own docstring, written before it ran.
 
@@ -161,11 +162,9 @@ Each one's decision rule is in its own docstring, written before it ran.
 | `sweep_pendulum.py` | The swinging-payload experiment → report §V-E |
 | `sweep_warmstart.py` | Retention test → report Table IV |
 | `sweep_warmstart_ablation.py` | Is the carried α̂ the cause? (causality, not correlation) |
-| `sweep_fricscale.py` | Friction-compensation stability limit (side finding) |
-| `sweep_payload_pos.py` | Random payload placement (side finding) |
 | `make_sponge_model.py` | 8 cm foam over the whole course; checks that the foam really is softer than the floor |
 | `sweep_sponge.py` | Foam experiment: calibration (baseline only) + 8 layers × 5 seeds × {rigid, two foam levels} |
-| `check_baseline_robustness.py` | Is the baseline's stall robust to ±2 mm? (it is a 7/18 knife edge) |
+| `check_baseline_robustness.py` | Is the baseline's stall robust to ±2 mm? (yes: it stalls in 8 of 9 runs, M0I completes 9 of 9) |
 
 ### stage_b — 7 · verification (7 files)
 
@@ -192,21 +191,11 @@ Most need no MuJoCo.
 | `report/fig_architecture.py` | Fig. 1 block diagram |
 | `report/extra_measurements.py` | Timing (Table I) and the payload-step transient |
 
-### stage_b — 9 · legacy (4 files)
-
-Superseded, kept because each is the evidence behind a claim in the report.
-
-| File | Why it is still here |
-|---|---|
-| `sweep_terrain.py` | The early ladder, run on `run_walk.py` at one unmatched gain. Report Table V, silent bug #5 |
-| `compare_tuned.py` | The fix for that gain bug; superseded by `sweep_robust.py` |
-| `diag_swing.py` | Found where the 25 mm swing error came from |
-| `check_actuation.py` | Found the unread `armature` / `damping` / `frictionloss` |
-
 ```
 .
 ├── stage_a/          reproduction on the source paper's plant
-├── stage_b/          the experiment (groups 1-9 above)
+├── stage_b/          the experiment (groups 1-8 above)
+│   ├── legacy/       one-time dumps of the A1 parameters
 │   └── report/       LaTeX report, figure scripts, figures
 ├── media/            README demo GIF
 └── requirements.txt
@@ -370,23 +359,23 @@ Found by re-reading both papers after the main measurement.
    tanh networks use a constant gain. Neither their tanh rule nor an LReLU
    network was run in Stage B. `sweep_sponge.py` runs both (M2c, M2L).
 3. **Soft / compliant terrain — tested 17 Dec, null result with a known
-   cause.** See *Sponge pad* below.
+   cause.** See [Foam (soft ground)](#foam-soft-ground) below.
 
 ### Baseline result is a rate, not a fact
 
 The baseline has no weights and no gain, so "stalls in every seed and gain"
-was one deterministic run. `check_baseline_robustness.py` moves the payload by
-±2 mm (9 runs per cell):
+was one deterministic run. `check_baseline_robustness.py` shifts the payload by
+−2, 0 and +2 mm in x and y (9 runs per cell):
 
-| | baseline completes | M0I (γ = 300) completes |
-|---|:---:|:---:|
-| MuJoCo 3.3.7 + OSQP 0.6.7 | 2/9 | 9/9 |
-| MuJoCo 3.3.7 + OSQP 1.1.3 | 5/9 | 9/9 |
-| **pooled** | **7/18** | **18/18** |
+| | baseline completes | baseline stalls | M0I (γ = 300) completes |
+|---|:---:|:---:|:---:|
+| **MuJoCo 3.16.0 + OSQP 1.1.3 (the report's environment)** | **1/9** | **8/9** | **9/9** |
+| all three environments pooled | 8/27 | 19/27 | 27/27 |
 
-Without adaptation the robot fails the combined course in 11 of 18 runs; with
-integral action alone it finishes all 18. The pitch result (0.12 rad vs
-~0.02 rad) does not depend on this.
+The other two environments are MuJoCo 3.3.7 with OSQP 0.6.7 and with OSQP
+1.1.3. The rule in the script header, written before the runs, calls the stall
+robust at 8 or more of 9, so in the report's environment it is robust. The
+pitch result (0.12 rad vs ~0.02 rad) does not depend on this.
 
 ### Foam (soft ground)
 

@@ -1,20 +1,16 @@
 """
-Verification of the adaptive layer -- no MuJoCo needed.
+[KEY 6] Does the proof really hold in the code? Run: python verify_adaptive.py
+(no MuJoCo, no MPC: only the SRB model + predictor + adaptation)
 
-Tests:
-  1  Lyapunov equation              residual of A_c^T P + P A_c + Q_p = 0
-  2  Lb-DNN Jacobian                Lambda_j vs central finite differences
-  3  Observability                  is E^T P (A-Lambda)^-1 E non-singular?
-  4  Parameter convergence          inject a known constant theta*, check
-                                    whether theta_hat converges to it
-  4b sigma sweep for M1
-  4c phase-dependent disturbance (M0's structural limit)
-  5  Vdot <= 0                      along the trajectory
-  6  Projection bound               ||theta_hat|| <= theta_max
-  7  Yaw robustness of P            P is solved at psi = 0 only
-
-Plant: the SRB dynamics (srb_dynamics.continuous_matrices) integrated with
-a hand-written RK4. No controller, no MPC -- only predictor and adaptation.
+  1   Lyapunov eq.       Ac'P + P*Ac + Qp = 0 ?
+  2   Lb-DNN Jacobian    Lambda_j vs finite differences
+  3   observability      s = 0 (steady state) -> theta_hat = theta ?
+  4   convergence        give a known theta*, does theta_hat find it ?
+  4b  sigma sweep for M1
+  4c  periodic disturbance, M0 can't follow it
+  5   Vdot <= 0          along the whole run
+  6   projection         ||theta_hat|| <= theta_max ?
+  7   yaw                P is solved for yaw=0, is it ok for the others ?
 """
 
 import numpy as np
@@ -22,8 +18,8 @@ import numpy as np
 from a1_params import MASS_TOTAL, I_COMPOSITE, Z_COM_NOMINAL, GRAVITY
 from srb_dynamics import (continuous_matrices, disturbance_matrix,
                           wrench_from_accel, N_STATE, N_INPUT)
-from adaptive import (AdaptiveLayer, solve_lyapunov, lyapunov_residual,
-                      features, FEATURE_SCALE, N_FEATURE)
+from adaptive import (AdaptiveLayer, lyapunov_residual, FEATURE_SCALE,
+                      N_FEATURE)
 import approximators_b as ap
 
 FEET = np.array([[0.183, -0.132, 0.0], [0.183, 0.132, 0.0],
@@ -32,31 +28,23 @@ COM0 = np.array([0.0, 0.0, Z_COM_NOMINAL])
 
 
 def static_force():
-    """Weight split equally over four feet in static equilibrium."""
+    """Standing still: each foot carries m*g/4."""
     f = np.zeros(N_INPUT)
     for i in range(4):
         f[3*i + 2] = MASS_TOTAL * GRAVITY / 4.0
     return f
 
 
-# ---------------------------------------------------------------------------
-# Stabilised test plant
-# ---------------------------------------------------------------------------
+# ------------------ test plant ---------------------------------------------
 #
-# With a constant u the body drifts freely (||e_tilde|| = 3270 after 20 s)
-# and the features saturate, which says nothing about the approximators. In
-# the real loop the MPC keeps the body near the reference, so here an
-# unconstrained force distribution does the same: the desired body wrench
-# is mapped to foot forces with a pseudo-inverse,
-#
-#     wrench = W u,   W = [[I I I I], [ [r_1]x [r_2]x [r_3]x [r_4]x ]]
-#     u = pinv(W) wrench
-#
-# u is also given to the predictor (a known input); stabilising through E
-# would expose the predictor to an unknown input that theta_hat would absorb.
+# With constant u the body just drifts away (||e_tilde|| = 3270 after 20 s)
+# and the test says nothing. So a simple PD holds the body instead of the MPC:
+#     wrench = W*u   ->   u = pinv(W)*wrench
+# The predictor also gets this u. (If I stabilised through E, theta_hat would
+# learn the stabiliser too.)
 
 def wrench_map(foot_pos, com):
-    """W, (6, 12): foot forces to body wrench."""
+    """W (6x12): foot forces -> force and moment on the body."""
     W = np.zeros((6, N_INPUT))
     for i in range(4):
         r = np.asarray(foot_pos[i], float) - np.asarray(com, float)
@@ -72,8 +60,8 @@ def stabilizing_u(x, x_ref, I_w, kp=np.array([80.0, 80.0, 400.0]),
                   kp_ang=np.array([120.0, 120.0, 120.0]),
                   kd_ang=np.array([25.0, 25.0, 25.0])):
     """
-    Desired wrench from a PD, distributed to the feet with a pseudo-inverse.
-    No constraints (friction cone, f_min/f_max): a TEST plant, not a controller.
+    PD -> wanted wrench -> foot forces with pinv. No friction limits etc.,
+    this is only for the test, not the real controller.
     """
     p, Th, v, w = x[0:3], x[3:6], x[6:9], x[9:12]
     a_des = kp * (x_ref[0:3] - p) + kd * (x_ref[6:9] - v)
@@ -85,15 +73,17 @@ def stabilizing_u(x, x_ref, I_w, kp=np.array([80.0, 80.0, 400.0]),
 
 
 def x0_nominal():
+    """Standing at nominal height, everything else 0."""
     x = np.zeros(N_STATE)
     x[2] = Z_COM_NOMINAL
     x[12] = GRAVITY
     return x
 
 
-# ---------------------------------------------------------------------------
+# ------------------ tests --------------------------------------------------
 
 def test_lyapunov():
+    """Residual ~0, eig(Ac) < 0, eig(P) > 0."""
     print("1) LYAPUNOV EQUATION  A_c^T P + P A_c = -Q_p")
     L = AdaptiveLayer(kind="M0")
     res = lyapunov_residual(L.A_c, L.P, L.Q_p)
@@ -109,6 +99,10 @@ def test_lyapunov():
 
 
 def test_dnn_jacobian():
+    """
+    Lambda_j (kron formula) vs (theta(V+h) - theta(V-h)) / 2h.
+    If this is wrong, the cross term doesn't cancel and there is no proof.
+    """
     print("\n2) Lb-DNN JACOBIAN  Lambda_j vs central finite differences")
     print("   (input and output sizes differ, so the code is tested with")
     print("    asymmetric dimensions)")
@@ -122,7 +116,7 @@ def test_dnn_jacobian():
             net = ap.M2_LbDNN(n_in=N_FEATURE, n_out=ap.N_THETA, n_hidden=k,
                               width=7, activation=act, seed=5,
                               scale=FEATURE_SCALE)
-            # input away from the LReLU kink (gradient discontinuity)
+            # random input (not exactly 0, lrelu has a corner there)
             xi = rng.normal(0.0, 0.6, N_FEATURE) * FEATURE_SCALE
             worst_layers = []
             for j in range(k + 1):
@@ -131,7 +125,7 @@ def test_dnn_jacobian():
                 h = 1e-6
                 worst = 0.0
                 cols = rng.choice(m_cols, size=min(m_cols, 25), replace=False)
-                for m in cols:
+                for m in cols:           # 25 random weights are enough
                     Vt = net.V[j].T.copy()
                     flat = Vt.ravel().copy()
                     up, dn = flat.copy(), flat.copy()
@@ -155,6 +149,7 @@ def test_dnn_jacobian():
 
 
 def test_observability():
+    """6x6 matrix G = E'P*inv(Ac)*E must be invertible (min. sing. value > 0)."""
     print("\n3) OBSERVABILITY  E^T P (A - Lambda)^-1 E")
     print("   In steady state s = -E^T P e_tilde = 0 with")
     print("   e_tilde_ss = -(A-Lambda)^-1 E Delta, so if this 6x6 matrix is")
@@ -171,12 +166,10 @@ def test_observability():
 
 def run_plant(kind, theta_star_fn, T=20.0, dt=0.002, excite=False, seed=0):
     """
-    Stabilised plant + adaptive layer. Returns (final theta_hat,
-    mean ||theta_hat - theta*||, final ||e_tilde||, max vdot, layer).
-
-    excite=True moves the reference with slow sinusoids so the features
-    vary (persistent excitation); with a constant reference the features
-    are constant and RBF/DNN only fit one point.
+    Simulates x_dot = A*x + B*u + E*theta* with RK4 and runs the layer on it.
+    excite=True: the reference moves (sinusoids), so the features change (PE).
+                 With a constant ref. RBF/DNN only fit one point.
+    Returns: theta_hat, mean error (2nd half), ||e_tilde||, max Vdot, layer
     """
     I_w = I_COMPOSITE
     E = disturbance_matrix(MASS_TOTAL, I_COMPOSITE, 0.0)
@@ -198,7 +191,7 @@ def run_plant(kind, theta_star_fn, T=20.0, dt=0.002, excite=False, seed=0):
             x_ref[11] = 0.10 * 2*np.pi*0.17 * np.cos(2*np.pi*0.17*t)
 
         th_true = theta_star_fn(t)
-        # the predictor gets the u applied in the PREVIOUS step
+        # u here = the one from the previous step
         L.step(x, u, FEET, dt, phase=(t / 0.4) % 1.0)
         u = stabilizing_u(x, x_ref, I_w)
 
@@ -223,6 +216,7 @@ def run_plant(kind, theta_star_fn, T=20.0, dt=0.002, excite=False, seed=0):
 
 
 def test_convergence():
+    """Constant theta* is put in the plant, theta_hat should go there."""
     print("\n4) PARAMETER CONVERGENCE")
     print("   Plant: xdot = A x + B u + E theta*, RK4, STABILISED")
     print("   (u from the pseudo-inverse wrench map, also given to the predictor)")
@@ -257,6 +251,7 @@ def test_convergence():
 
 
 def test_sigma():
+    """M1: bigger sigma = safer weights but more error. Which sigma?"""
     print("\n4b) M1 sigma-MODIFICATION: BIAS / DRIFT TRADE-OFF")
     print("   W_dot = Gamma phi s^T - sigma Gamma W pulls W toward zero, leaving")
     print("   a bias that grows with sigma; in exchange the weights do not drift")
@@ -280,10 +275,8 @@ def test_sigma():
 def _run_with(L, theta_star, excite=False, T=20.0, dt=0.002,
               theta_fn=None, T_gait=0.4):
     """
-    run_plant with a ready layer (sigma sweep, phase-dependent test).
-
-    theta_fn : t -> theta*(t); None uses the constant theta_star
-    T_gait   : phase given to the layer, t/T_gait mod 1
+    Same as run_plant but the layer is given from outside.
+    theta_fn: theta*(t) if it changes with time, T_gait: gait period (s)
     """
     E = disturbance_matrix(MASS_TOTAL, I_COMPOSITE, 0.0)
     x = x0_nominal()
@@ -321,6 +314,7 @@ def _run_with(L, theta_star, excite=False, T=20.0, dt=0.002,
 
 
 def test_phase_dependent():
+    """theta*(t) = theta_0 + A*sin(2*pi*t/T). M0 has no phase input."""
     print("\n4c) PHASE-DEPENDENT DISTURBANCE -- M0'S STRUCTURAL LIMIT")
     print("   The real disturbance is not constant: theta_x averages -1.63 m/s^2")
     print("   and oscillates by +-1.4 m/s^2 within the gait cycle.")
@@ -350,6 +344,7 @@ def test_phase_dependent():
 
 
 def test_vdot(results):
+    """Max of -e_tilde'*Qp*e_tilde in test 4, must be <= 0."""
     print("\n5) Vdot <= 0  (guaranteed part: -e_tilde^T Q_p e_tilde)")
     for kind, (_, _, _, vmax) in results.items():
         print(f"   {kind}: largest Vdot along the trajectory = {vmax:+.3e} "
@@ -359,6 +354,7 @@ def test_vdot(results):
 
 
 def test_projection():
+    """Huge theta* (norm > 30), estimate must stop at theta_max = 30."""
     print("\n6) PROJECTION BOUND  ||theta_hat|| <= theta_max")
     big = np.array([60.0, -45.0, 90.0, 30.0, -25.0, 15.0])
     print(f"   very large theta* in the plant: ||theta*|| = "
@@ -384,6 +380,7 @@ def test_projection():
 
 
 def test_psi_robustness():
+    """Max eig of Ac(psi)'P + P*Ac(psi) for 73 yaw angles, must be < 0."""
     print("\n7) YAW ROBUSTNESS OF P")
     print("   P is solved at psi = 0; is A_c(psi)^T P + P A_c(psi) < 0")
     print("   over the whole yaw range?")

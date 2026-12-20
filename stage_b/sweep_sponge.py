@@ -86,7 +86,7 @@ from pathlib import Path
 import numpy as np
 
 from make_course_model import find_model_dir
-from make_sponge_model import SCENE_DST, RIGID, soft_params, hook_for
+from make_sponge_model import SCENE_DST, soft_params, hook_for
 from scenario import run_course, RESULTS_ROOT
 
 T_RUN = 32.0

@@ -32,7 +32,7 @@ import argparse
 import numpy as np
 import mujoco
 
-from a1_params import MASS_TOTAL, GRAVITY, LEGS
+from a1_params import MASS_TOTAL, GRAVITY
 from controller import Controller
 from run_walk import (find_scene, quat_to_R, euler_zyx, read_state,
                       foot_geom_ids, read_joint_params)

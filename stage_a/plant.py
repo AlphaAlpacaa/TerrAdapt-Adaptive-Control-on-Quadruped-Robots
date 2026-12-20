@@ -1,32 +1,23 @@
 """
-Asama A - Test tesisi ve ortak altyapi.
+[KEY 5] Stage A tesisi (Patil vd. 2022, Bolum IV) + RK4 + projeksiyon.
 
-Tesis: Patil, Le, Greene & Dixon, IEEE L-CSS 2022, Bolum IV (Simulations).
-    xdot = f(x) + u,   x in R^2
-    f(x) = [ x1*x2*tanh(x2) + sech^2(x1) ,  sech^2(x1+x2) - sech^2(x2) ]^T
-    xd(t) = [ sin(2t), -cos(t) ]^T
-    x(0) = [1, 2]^T
+    x_dot = f(x) + u ,   x 2 boyutlu
+    f(x)  = [ x1*x2*tanh(x2) + sech(x1)^2 ;  sech(x1+x2)^2 - sech(x2)^2 ]
+    xd(t) = [ sin(2t) ; -cos(t) ] ,   x(0) = [1 ; 2]
 
-Makaledeki kontrol yasasi (denklem 6):
-    u = xd_dot - rho(||e||)*e - k1*e - ks*sgn(e) - Phi_hat
-burada e = x - xd ve Phi_hat bilinmeyen f'nin kestirimi.
-
-Integrator: klasik 4. mertebe Runge-Kutta, elle yazildi (hazir ODE cozucu yok).
+    kontrol (denk. 6):
+    u = xd_dot - rho(||e||)*e - k1*e - ks*sgn(e) - Phi_hat ,  e = x - xd
 """
 
 import numpy as np
 
-# ----------------------------------------------------------------------------
-# Tesis dinamigi
-# ----------------------------------------------------------------------------
-
 def sech(z):
-    """Hiperbolik sekant. 1/cosh(z), buyuk |z| icin tasma korumali."""
+    """1/cosh(z). clip: buyuk z'de tasma olmasin."""
     return 1.0 / np.cosh(np.clip(z, -300.0, 300.0))
 
 
 def f_true(x):
-    """Bilinmeyen tesis fonksiyonu f(x). Kontrolcu bunu BILMEZ."""
+    """Gercek f(x). Kontrolcu bunu bilmiyor, ag tahmin ediyor."""
     x1, x2 = x[0], x[1]
     return np.array([
         x1 * x2 * np.tanh(x2) + sech(x1) ** 2,
@@ -35,32 +26,23 @@ def f_true(x):
 
 
 def x_desired(t):
-    """Istenen yorunge xd(t) ve turevi xd_dot(t)."""
+    """Referans xd ve turevi."""
     xd = np.array([np.sin(2.0 * t), -np.cos(t)])
     xd_dot = np.array([2.0 * np.cos(2.0 * t), np.sin(t)])
     return xd, xd_dot
 
 
-# ----------------------------------------------------------------------------
-# Kontrol yasasi yardimcilari
-# ----------------------------------------------------------------------------
-
 def rho_gain(e_norm):
     """
-    Durum bagimli kazanc rho(||e||).
-
-    Makale rho'yu "bilinen kesin artan fonksiyon" olarak birakiyor; fe = f(x)-f(xd)
-    terimini ||fe|| <= rho(||e||)*||e|| seklinde sinirlamak icin kullaniliyor
-    (Kamalapurkar ve dig., RISE destek lemmalari).
-
-    Bu tesis icin f'nin Jacobian'i polinomsal buyudugunden rho(s) = c0 + c1*s + c2*s^2
-    makul bir ustur. Katsayilar asagida sayisal olarak dogrulanir.
+    rho(||e||) = 1 + 2||e|| + ||e||^2
+    Makale rho'yu vermiyor, sadece "artan fonksiyon" diyor. Isi f(x)-f(xd)
+    farkini kapatmak. Katsayilari ben sectim.
     """
     return 1.0 + 2.0 * e_norm + 1.0 * e_norm ** 2
 
 
 def rk4_step(deriv, state, t, dt):
-    """Tek bir klasik RK4 adimi. deriv(t, state) -> dstate."""
+    """Klasik RK4, tek adim. deriv(t, state) -> turev."""
     k1 = deriv(t, state)
     k2 = deriv(t + 0.5 * dt, state + 0.5 * dt * k1)
     k3 = deriv(t + 0.5 * dt, state + 0.5 * dt * k2)
@@ -70,18 +52,15 @@ def rk4_step(deriv, state, t, dt):
 
 def projection(theta, y, bound):
     """
-    Izdusum operatoru (Lavretsky & Gibson 2011, Ek E).
-
-    Basitlestirilmis kure izdusumu: ||theta|| <= bound kumesini degismez tutar.
-    Sinirda ve disari dogru giden bilesen varsa o bilesen atilir.
-    Bu, Lyapunov analizinde kullanilan
-        (theta_hat - theta*)^T (Proj(theta_hat, y) - y) <= 0
-    ozelligini saglar.
+    ||theta|| <= bound kalsin. y = uygulanacak guncelleme.
+    Sinirdaysa ve y disari bakiyorsa disari giden kismi at:
+        y - (theta'*y)*theta / ||theta||^2
+    Lyapunov ispatini bozmuyor (Lavretsky & Gibson 2011, Ek E).
     """
     n = np.linalg.norm(theta)
-    if n < bound:
+    if n < bound:              # icerde, dokunma
         return y
     outward = float(theta @ y)
-    if outward <= 0.0:
+    if outward <= 0.0:         # sinirda ama iceri gidiyor
         return y
     return y - outward * theta / (n ** 2)

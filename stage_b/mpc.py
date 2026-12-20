@@ -29,8 +29,8 @@ Friction pyramid (Eqs. 22-24), per foot:
 import numpy as np
 from srb_dynamics import (continuous_matrices, discretize,
                           disturbance_matrix, N_STATE, N_INPUT, N_LEGS)
-from a1_params import (MASS_TOTAL, GRAVITY, Q_MPC, R_MPC, MPC_HORIZON,
-                       F_MIN, F_MAX, MU_EFFECTIVE)
+from a1_params import (MASS_TOTAL, Q_MPC, R_MPC, F_MIN, F_MAX,
+                       MU_EFFECTIVE)
 
 
 # ---------------------------------------------------------------------------
@@ -63,19 +63,24 @@ def build_condensed(Ad_list, Bd_list):
     return A_qp, B_qp
 
 
+# ===========================================================================
+# [KEY 3] theta_hat enters the MPC here
+#
+#   x_{i+1} = Ad*x_i + Bd*u_i + Ed*theta_hat
+#   whole horizon:  X = Aqp*x0 + Bqp*U + Cqp*theta_hat
+#
+#   1) build_disturbance() makes Cqp
+#   2) build_qp() adds Cqp*theta_hat to the free response -> only g changes
+#   So the MPC "knows" the disturbance and plans forces against it, and the
+#   friction cone / force limits are still respected.
+# ===========================================================================
+
 def build_disturbance(Ad_list, Ed_list):
     """
-    Condensed affine disturbance term C_qp, (13k x 6).
+    Cqp (13k x 6):   Cqp[i] = sum_{j=0..i} (A_i * ... * A_{j+1}) * Ed_j
 
-    theta_hat is held CONSTANT over the horizon (adaptation is slower than
-    the horizon):
-
-        x_{i+1} = Ad_i x_i + Bd_i u_i + Ed_i theta_hat
-        X = A_qp x_0 + B_qp U + C_qp theta_hat
-        C_qp[i] = sum_{j=0..i} (A_i A_{i-1} ... A_{j+1}) Ed_j
-
-    Same product structure as B_qp, but summed over j (one theta, not one
-    per step).
+    Like Bqp but summed over j, because theta_hat is the same in all steps
+    (kept constant over the horizon).
     """
     k = len(Ad_list)
     n = N_STATE
@@ -84,12 +89,14 @@ def build_disturbance(Ad_list, Ed_list):
     for i in range(k):
         acc = np.zeros((n, p))
         for j in range(i + 1):
-            M = np.eye(n)
+            M = np.eye(n)                # effect of step j on step i
             for t in range(i, j, -1):
                 M = M @ Ad_list[t]
             acc += M @ Ed_list[j]
         C_qp[n*i:n*(i+1), :] = acc
     return C_qp
+
+# ===================== end of [KEY 3] functions ============================
 
 
 def rollout(Ad_list, Bd_list, x0, U, Ed_list=None, theta=None):
@@ -165,19 +172,15 @@ def build_qp(x0, X_ref, Ad_list, Bd_list, contact_schedule,
     """
     Returns H, g, C, lo, hi:  min 1/2 U^T H U + U^T g,  lo <= C U <= hi.
 
-    With theta the affine disturbance enters the PREDICTION:
-
-        J(U) = || A_qp x_0 + C_qp theta + B_qp U - X_ref ||_L + ||U||_K
-        g    = 2 B_qp^T L (A_qp x_0 + C_qp theta - X_ref)
-
-    H is unchanged. The correction enters the MPC dynamics instead of
-    being added to the solution afterwards, so the MPC distributes it
-    inside the friction cone and force limits.
+    [KEY 3] with theta_hat:
+        g = 2*Bqp'*L*(Aqp*x0 + Cqp*theta_hat - X_ref)
+    H does not change.
     """
     k = len(Ad_list)
     Q = Q_MPC if Q is None else Q
     A_qp, B_qp = build_condensed(Ad_list, Bd_list)
-    x_aff = A_qp @ x0
+    x_aff = A_qp @ x0                  # free response
+    # [KEY 3] + Cqp*theta_hat
     if Ed_list is not None and theta is not None:
         x_aff = x_aff + build_disturbance(Ad_list, Ed_list) @ np.asarray(theta, float)
 
@@ -271,6 +274,7 @@ def solve_mpc(x0, x_ref_traj, foot_pos, contact_schedule, dt_mpc,
     """
     k = contact_schedule.shape[0]
     psi = x0[5]
+    # [KEY 3] no theta (baseline) -> plain MPC, otherwise build E too
     Ed = None if theta is None else disturbance_matrix(mass, I_body, psi)
     Ad_list, Bd_list, Ed_list = [], [], []
     for i in range(k):

@@ -13,11 +13,11 @@ Tests:
 import numpy as np
 
 from a1_params import (MASS_TOTAL, GRAVITY, Z_NOMINAL, Q_NOMINAL, LEGS,
-                       MU_EFFECTIVE, F_MIN, F_MAX, MPC_HORIZON)
+                       MU_EFFECTIVE, MPC_HORIZON)
 from a1_kinematics import foot_position
 from srb_dynamics import continuous_matrices, discretize, N_STATE, N_INPUT
 from mpc import (build_condensed, rollout, build_qp, solve_qp,
-                 build_constraints, solve_mpc)
+                 solve_mpc)
 
 
 def nominal_feet():

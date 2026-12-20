@@ -1,7 +1,7 @@
 """
 Do the ground settings actually act? -- direct physics measurement.
 
-With --mu 0.45 and --soft 0.12 in sweep_terrain.py the baseline numbers
+With --mu 0.45 and --soft 0.12 in run_walk.py the baseline numbers
 did not change (pitch 0.0850 -> 0.0858 / 0.0809, z 0.2636 -> 0.2638 /
 0.2633): either the settings were not applied or their effect was below
 the noise, and in both cases those rungs still measured flat ground.
@@ -23,7 +23,7 @@ import argparse
 import numpy as np
 import mujoco
 
-from a1_params import LEGS, GRAVITY, MASS_TOTAL
+from a1_params import LEGS
 from controller import Controller
 from run_walk import (find_scene, quat_to_R, euler_zyx, read_state,
                       foot_geom_ids, read_joint_params)

@@ -19,7 +19,7 @@ import mujoco
 
 from a1_params import (MASS_TOTAL, GRAVITY, Z_NOMINAL, Q_NOMINAL, LEGS,
                        TAU_MAX)
-from a1_kinematics import foot_position, foot_jacobian
+from a1_kinematics import foot_position
 from srb_dynamics import N_STATE
 from controller import Controller
 

@@ -16,7 +16,6 @@ Usage:  python scenario.py --obstacles --adaptive M2 --view --live
 """
 
 import time
-import numpy as np
 import matplotlib
 
 import matplotlib.pyplot as plt   # noqa: E402
@@ -57,7 +56,7 @@ class LivePanel:
     """Plot window updated while the simulation runs."""
 
     def __init__(self, kind, T, x_max=10.5, course=None, zones=None,
-                 hz=15.0, tau_limit=33.5, z_nominal=0.2504):
+                 hz=15.0, tau_limit=33.5):
         self.kind = kind
         self.col = COLORS.get(kind, "#2a78d6")
         self.hz = float(hz)

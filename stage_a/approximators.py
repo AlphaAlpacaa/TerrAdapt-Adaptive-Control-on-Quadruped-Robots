@@ -1,39 +1,32 @@
 """
-Asama A - Uc fonksiyon yaklasiklayici: M0, M1, M2.
+[KEY 5] Stage A: M0, M1 (RBF), M2 (Lb-DNN) -- makalenin 2 durumlu tesisi icin.
+Robot yok. Amac: agi robota koymadan once dogru kodladigimi gormek.
 
-Hepsi ayni arayuzu uygular:
-    estimate(x, xd, e)  -> Phi_hat in R^n        (belirsizlik kestirimi)
-    adapt_rate(x, xd, e)-> agirlik turevi        (uyarlama kurali)
-    pack()/unpack()     -> agirliklari duz vektore cevirme (RK4 icin)
-    lyapunov_weight_term() -> V'nin agirlik parcasi
+Hepsinde ayni fonksiyonlar var:
+    estimate(x, xd, e)   -> Phi_hat      (f(x) icin tahmin)
+    adapt_rate(x, xd, e) -> agirlik turevi
+    pack() / unpack()    -> agirliklar <-> tek uzun vektor (RK4 icin)
+    lyapunov_weight_term() -> V'nin agirlik kismi
 
-Kaynaklar:
-    M0  Sombolestan & Nguyen, IEEE T-RO 2024, denklem (30), (40), (41)
-    M1  Lewis, Yesildirek & Liu, IEEE TNN 7(2), 1996 + sigma-modifikasyonu
-    M2  Patil, Le, Greene & Dixon, IEEE L-CSS 6, 2022, denklem (3)-(8)
+Stage B'den farki: burada surucu sinyal direkt e = x - xd,
+Stage B'de s = -E'P*e_tilde.
+
+Kaynak: M0  Sombolestan & Nguyen 2024, denk. 30, 40, 41
+        M1  Sanner & Slotine 1992 + sigma-mod.
+        M2  Patil vd. 2022, denk. 3-8
 """
 
 import numpy as np
 from plant import projection
 
 
-# ============================================================================
-# M0 - Ana makalenin parametrelendirmesi:  theta_hat = alpha_hat*||e|| + beta_hat
-# ============================================================================
+# ===================== M0 : klasik regresor =================================
 
 class M0_LinearRegressor:
     """
-    Sombolestan & Nguyen (2024), denklem (30):
-        theta_hat = alpha_hat * ||e|| + beta_hat
-
-    Regresor yalnizca [||e||, 1]. Iki parametre vektoru, her biri R^n.
-
-    Uyarlama kurallari makalenin (40)-(41) denklemlerinin bu tesise uyarlanmasi.
-    Orada izleme hatasi yerine model-arasi fark e_tilde kullaniliyor ve
-    y_alpha = -B^T P e_tilde ||e||, y_beta = -B^T P e_tilde.
-    Burada referans model olmadigi icin dogrudan e kullaniliyor; isaret,
-    Lyapunov turevindeki capraz terimlerin gotrulmesinden geliyor
-    (asagidaki verify_lyapunov.py bunu sayisal olarak dogrular).
+    Phi_hat = alpha*||e|| + beta
+    alpha_dot = gamma*e*||e||  ,  beta_dot = gamma*e
+    (makalede e yerine -B'P*e_tilde var, burada ref. model yok)
     """
 
     name = "M0 (alpha*||e|| + beta)"
@@ -62,37 +55,30 @@ class M0_LinearRegressor:
 
     def adapt_rate(self, x, xd, e):
         e_norm = np.linalg.norm(e)
-        y_a = self.gamma * e * e_norm
-        y_b = self.gamma * e
-        return np.concatenate([
-            projection(self.alpha, y_a, self.bound),
-            projection(self.beta, y_b, self.bound),
-        ])
+        alpha_dot = self.gamma * e * e_norm
+        beta_dot = self.gamma * e
+        # projeksiyon: parametreler sinirda kalsin
+        alpha_dot = projection(self.alpha, alpha_dot, self.bound)
+        beta_dot = projection(self.beta, beta_dot, self.bound)
+        return np.concatenate([alpha_dot, beta_dot])
 
-    def lyapunov_weight_term(self, alpha_star=None, beta_star=None):
-        """V'nin agirlik parcasi: (1/gamma)*(||alpha||^2 + ||beta||^2).
-        Ideal degerler bilinmedigi icin tam hata normu yerine agirlik normu."""
+    def lyapunov_weight_term(self):
+        # (||alpha||^2 + ||beta||^2)/gamma. Ideal degerler bilinmiyor, o yuzden
+        # hata yerine agirligin kendi normu
         return (self.alpha @ self.alpha + self.beta @ self.beta) / self.gamma
 
 
-# ============================================================================
-# M1 - RBF agi:  Phi_hat = W_hat^T * phi(z)
-# ============================================================================
+# ===================== M1 : RBF agi =========================================
 
 class M1_RBF:
     """
-    Radyal tabanli fonksiyon agi, cikista lineer parametrelendirilmis:
-        Phi_hat(z) = W_hat^T phi(z),   phi_i(z) = exp(-||z - c_i||^2 / (2*s_i^2))
+    Phi_hat = W' * phi(z)
+    phi_i = exp( -||z - c_i||^2 / (2*width^2) )
 
-    Uyarlama kurali (Lyapunov turevinden, sigma-modifikasyonlu):
-        W_hat_dot = Gamma * phi(z) * e^T - sigma * Gamma * W_hat
-
-    sigma-modifikasyonu kalici uyarim olmadiginda agirlik kaymasini engeller
-    (Ioannou & Kokotovic). Bedeli: hata tam sifira degil, kucuk bir komsuluga
-    yakinsar -> SGUUB.
-
-    Merkezler: bu asamada izgara. Quadruped asamasinda on simulasyon verisine
-    k-means ile yerlestirilecek (boyut laneti notu, proje dokumani).
+    W_dot = gamma*phi*e' - sigma*gamma*W
+    2. terim = sigma-mod: PE yoksa agirlik kaymasin diye. Bedeli: hata tam 0
+    olmuyor, kucuk bir bolgede kaliyor (UUB).
+    Merkezler 5x5 izgara (girdi 2 boyutlu, izgara yetiyor).
     """
 
     name = "M1 (RBF)"
@@ -101,7 +87,7 @@ class M1_RBF:
                  width=1.0, gamma=30.0, sigma=0.01, seed=0):
         self.n = n
         grid = np.linspace(z_range[0], z_range[1], n_centers_per_dim)
-        # Girdi z = x (2 boyut). Izgara merkezleri.
+        # 5x5 izgara -> 25 merkez
         cx, cy = np.meshgrid(grid, grid, indexing="ij")
         self.centers = np.stack([cx.ravel(), cy.ravel()], axis=1)  # (L, 2)
         self.L = self.centers.shape[0]
@@ -126,47 +112,40 @@ class M1_RBF:
         return np.exp(-d2 / (2.0 * self.width ** 2))
 
     def estimate(self, x, xd, e):
-        # Girdi olarak xd kullaniliyor: Lb-DNN ile ADIL kiyas icin.
-        # Dixon makalesi agi Phi(xd, V...) seklinde xd ile besliyor; f(x)-f(xd)
-        # farki rho(||e||)e terimiyle karsilaniyor.
+        # girdi xd (x degil): makale agi xd ile besliyor, kiyas adil olsun.
+        # f(x)-f(xd) farkini rho(||e||)*e terimi kapatiyor
         return self.W.T @ self._phi(xd)
 
     def adapt_rate(self, x, xd, e):
         phi = self._phi(xd)
-        Wdot = self.gamma * np.outer(phi, e) - self.sigma * self.gamma * self.W
-        return Wdot.ravel()
+        ogren = self.gamma * np.outer(phi, e)
+        sizinti = self.sigma * self.gamma * self.W     # sigma-mod
+        W_dot = ogren - sizinti
+        return W_dot.ravel()
 
     def lyapunov_weight_term(self):
         return float(np.sum(self.W * self.W)) / self.gamma
 
 
-# ============================================================================
-# M2 - Lyapunov tabanli derin sinir agi (Lb-DNN)
-# ============================================================================
+# ===================== M2 : Lyapunov tabanli DNN ============================
 
 class M2_LbDNN:
     """
-    Patil, Le, Greene & Dixon, IEEE L-CSS 2022.
+    Patil vd. 2022
 
-    Mimari (denklem 3):
-        Phi(xd, V0..Vk) = Vk^T phi_k o ... o V1^T phi_1 ( V0^T xda )
-        xda = [xd^T, 1]^T   (bias icin genisletilmis)
+    Ag (denk. 3-4):
+        Phi_0 = V0' * [xd; 1]
+        Phi_j = Vj' * act(Phi_{j-1})     j = 1..k
+        Phi_hat = Phi_k
 
-    Ozyinelemeli gosterim (denklem 4):
-        Phi_0 = V0^T xda
-        Phi_j = Vj^T phi_j(Phi_{j-1}),  j = 1..k
+    Guncelleme (denk. 7-8):
+        Omega_j  = (Vk'*act'_k) * ... * (V_{j+1}'*act'_{j+1})
+        Lambda_j = Omega_j * kron(I, v_j')      v_j = j. katmanin girdisi
+        vec(Vj)_dot = proj( gamma * Lambda_j' * e )
 
-    Uyarlama kurallari (denklem 7-8):
-        vec(V0_dot) = proj( G0 * [ (prod_{l=1..k} Vl^T phi'_l) (I_{L1} kron xda^T) ]^T e )
-        vec(Vj_dot) = proj( Gj * [ (prod_{l=j+1..k} Vl^T phi'_l)(I_{Lj+1} kron phi_j^T) ]^T e )
-
-    prod sagdan sola: prod_{p=1..m} A_p = A_m ... A_2 A_1.
-
-    vec(.) satir-oncelikli (makalenin notasyonu), numpy'nin varsayilan C duzeni.
-
-    Aktivasyon: LReLU (makalede DNN1/DNN3) veya tanh (DNN2/DNN4).
-    Makale LReLU'nun kalici durumda daha iyi oldugunu buluyor; gradyani
-    sureksiz oldugu icin duzgun olmayan Lyapunov analizi gerekiyor.
+    Backprop/egitim degil: kural, Vdot'taki capraz terim gitsin diye seciliyor.
+    vec() satir satir (numpy'nin C duzeni, makalede de boyle).
+    act = lrelu (DNN1) ya da tanh (DNN2)
     """
 
     name = "M2 (Lb-DNN)"
@@ -174,15 +153,8 @@ class M2_LbDNN:
     def __init__(self, n=2, n_hidden=2, width=6, activation="lrelu",
                  gamma=10.0, bound=5000.0, seed=0,
                  switch_gain=True, switch_thresh=5.0, gamma_low=1.0):
-        """
-        switch_gain : makalenin anahtarlamali kazanc kurali.
-            "The adaptation gain ... is selected using the switched rule:
-             Gamma_j = 10*I if ||[vec(V0_tilde) ... vec(Vk_tilde)]|| <= 5,
-             and Gamma_j = I otherwise."
-            Makale agirlik HATASI V_tilde kullaniyor; bu simulasyonda ideal
-            agirliklar bilinmedigi icin gozlenebilir ||V_hat|| vekili kullanildi.
-            Amac ayni: agirliklar buyurken kazanci dusurup iraksamayi onlemek.
-        """
+        # switch_gain (makaleden): ||V_tilde|| <= 5 ise gamma = 10, degilse 1.
+        # V_tilde bilinmiyor (ideal agirlik yok) -> yerine ||V_hat|| kullandim.
         self.n = n
         self.k = n_hidden                      # gizli katman sayisi
         self.activation = activation
@@ -192,11 +164,11 @@ class M2_LbDNN:
         self.switch_thresh = switch_thresh
         self.gamma_low = gamma_low
 
-        # Katman boyutlari: L0 = n+1 (genisletilmis), ..., L_{k+1} = n
+        # katman boyutlari: [n+1, width, ..., width, n]   (+1 = bias)
         self.L = [n + 1] + [width] * self.k + [n]
 
         rng = np.random.default_rng(seed)
-        # Makale: ic katmanlar U(0,0.5), cikis katmani U(0,0.01)
+        # baslangic makaledeki gibi: ic U(0,0.5), cikis U(0,0.01)
         self.V = []
         for j in range(self.k + 1):
             hi = 0.01 if j == self.k else 0.5
@@ -218,9 +190,8 @@ class M2_LbDNN:
             self.V[j] = w[idx: idx + sz].reshape(shp).copy()
             idx += sz
 
-    # --- aktivasyon ve gradyani ------------------------------------------
     def _act(self, y):
-        """phi_j(y): son eleman bias icin 1'e sabitlenir."""
+        """lrelu ya da tanh. Son noron bias, hep 1."""
         if self.activation == "lrelu":
             out = np.where(y >= 0.0, y, 0.01 * y)
         else:
@@ -230,7 +201,7 @@ class M2_LbDNN:
         return out
 
     def _act_grad(self, y):
-        """phi'_j(y) = d phi_j / d y, kosegen matris. Bias satiri sifir."""
+        """act'(y), kosegen matris. Bias sabit -> turevi 0."""
         if self.activation == "lrelu":
             d = np.where(y >= 0.0, 1.0, 0.01)
         else:
@@ -239,15 +210,10 @@ class M2_LbDNN:
         d[-1] = 0.0
         return np.diag(d)
 
-    # --- ileri gecis -------------------------------------------------------
     def _forward(self, xd):
         """
-        Donenler:
-            Phi      : ag cikisi, R^n
-            Phi_list : [Phi_0, ..., Phi_k]  (ara aktivasyon ONCESI degerler)
-            phi_list : [phi_1(Phi_0), ..., phi_k(Phi_{k-1})]
-            dphi_list: [phi'_1(Phi_0), ..., phi'_k(Phi_{k-1})]
-            xda      : genisletilmis girdi
+        Ileri gecis. Ara degerleri de donuyor, guncellemede lazim:
+        Phi_list = akt. oncesi, phi_list = akt. sonrasi, dphi_list = turev
         """
         xda = np.concatenate([xd, [1.0]])
         Phi_list = [self.V[0].T @ xda]            # Phi_0
@@ -264,41 +230,37 @@ class M2_LbDNN:
         Phi, *_ = self._forward(xd)
         return Phi
 
-    # --- uyarlama kurallari ------------------------------------------------
     def _omega(self, j, phi_list, dphi_list):
         """
-        Omega_j = prod_{l=j+1..k} ( V_l^T phi'_l )   (sagdan sola)
-                = (Vk^T phi'_k) ... (V_{j+1}^T phi'_{j+1})
-        Bos carpim (j = k) icin birim matris, boyut L_{k+1} x L_{k+1} = n x n.
+        Omega_j = cikistan j+1. katmana kadar zincir kurali
+                = (Vk'*act'_k) * ... * (V_{j+1}'*act'_{j+1})
+        Son katmanda (j = k) carpilacak bir sey yok -> birim matris.
         """
         M = np.eye(self.L[self.k + 1])
         for l in range(self.k, j, -1):
-            # phi'_l -> dphi_list[l-1],  V_l -> self.V[l]
             M = M @ (self.V[l].T @ dphi_list[l - 1])
         return M
 
     def adapt_rate(self, x, xd, e):
-        _, Phi_list, phi_list, dphi_list, xda = self._forward(xd)
+        _, _, phi_list, dphi_list, xda = self._forward(xd)
         rates = []
 
+        # 1) kazanc sec
         gam = self.gamma
         if self.switch_gain:
             w_norm = np.sqrt(sum(float(np.sum(v * v)) for v in self.V))
             if w_norm > self.switch_thresh:
                 gam = self.gamma_low
 
+        # 2) her katman icin ayni kural
         for j in range(self.k + 1):
-            Omega = self._omega(j, phi_list, dphi_list)   # (n, L_{j+1})
-            # Girdi vektoru: j=0 ise xda, degilse phi_j
-            v = xda if j == 0 else phi_list[j - 1]        # R^{L_j}
-            # Lambda_j = Omega_j (I_{L_{j+1}} kron v^T) :  (n, L_{j+1}*L_j)
+            Omega = self._omega(j, phi_list, dphi_list)
+            v = xda if j == 0 else phi_list[j - 1]     # katmanin girdisi
             Lam = np.kron(Omega, v.reshape(1, -1))
-            g = gam * (Lam.T @ e)                  # R^{L_{j+1}*L_j}
-            # vec satir-oncelikli: V_j in R^{L_j x L_{j+1}} -> vec uzunlugu ayni
-            # Lambda sutun sirasi (L_{j+1}, L_j) -> V_j^T duzenine karsilik gelir
-            g = g.reshape(self.L[j + 1], self.L[j]).T.ravel()
-            Vj_flat = self.V[j].ravel()
-            rates.append(projection(Vj_flat, g, self.bound))
+            V_dot = gam * (Lam.T @ e)
+            # kron Vj' sirasinda veriyor, biz Vj tutuyoruz -> devrigini al
+            V_dot = V_dot.reshape(self.L[j + 1], self.L[j]).T.ravel()
+            rates.append(projection(self.V[j].ravel(), V_dot, self.bound))
 
         return np.concatenate(rates)
 

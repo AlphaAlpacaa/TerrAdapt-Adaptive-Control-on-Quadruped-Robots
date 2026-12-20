@@ -20,8 +20,8 @@ height.
 """
 
 import numpy as np
-from a1_params import (LEGS, HIP_POS, Z_NOMINAL, GRAVITY, D_ABD,
-                       LEG_SIGN, R_FOOT, COM_OFFSET)
+from a1_params import (HIP_POS, Z_NOMINAL, GRAVITY, D_ABD, LEG_SIGN,
+                       R_FOOT, COM_OFFSET)
 
 N_LEGS = 4
 

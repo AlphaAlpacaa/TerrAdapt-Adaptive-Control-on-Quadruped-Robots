@@ -30,10 +30,9 @@ Integration: hand-written RK4.
 import numpy as np
 
 from a1_params import Q_NOMINAL, TAU_MAX
-from a1_kinematics import (foot_position, foot_jacobian, jacobian_dot,
-                           leg_mass_matrix, leg_gravity_torque,
-                           swing_feedforward_torque, joint_friction_torque,
-                           inverse_kinematics, link_com_positions)
+from a1_kinematics import (foot_position, foot_jacobian, leg_mass_matrix,
+                           leg_gravity_torque, swing_feedforward_torque,
+                           joint_friction_torque, link_com_positions)
 from gait import bezier_swing
 
 LEG = "FR"
@@ -48,7 +47,7 @@ COMS = {"hip": np.array([-0.003311, 0.000635, 0.000031]),
         "calf": np.array([0.006435, 0.0, -0.107388])}
 R_EYE = np.eye(3)
 
-# Joint parameters read from the model (check_actuation.py). Without them
+# Joint parameters read from the model. Without them
 # the isolated test gave 0.3 mm against MuJoCo's 43 mm:
 #   armature     -> M diagonal 1.49x / 1.52x / 2.36x, Lambda_zz 2.97x
 #   damping      -> 3.62 Nm at 1.81 rad/s (swing torque budget 4.9 Nm)

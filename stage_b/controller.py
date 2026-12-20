@@ -22,12 +22,11 @@ Torque mapping (paper Eqs. 15-16):
 
 import numpy as np
 
-from a1_params import (MASS_TOTAL, GRAVITY, Z_NOMINAL, Z_COM_NOMINAL,
-                       Q_NOMINAL, LEGS, MPC_HORIZON, MU_EFFECTIVE,
-                       TAU_MAX, R_FOOT)
-from a1_kinematics import (foot_position, foot_jacobian, leg_gravity_torque,
-                           swing_feedforward_torque, joint_friction_torque)
-from srb_dynamics import N_STATE, N_INPUT, rot_z
+from a1_params import (GRAVITY, Z_COM_NOMINAL, Q_NOMINAL, LEGS,
+                       MPC_HORIZON, MU_EFFECTIVE, TAU_MAX, R_FOOT)
+from a1_kinematics import (foot_jacobian, leg_gravity_torque, swing_feedforward_torque,
+                           joint_friction_torque)
+from srb_dynamics import N_STATE, N_INPUT
 from mpc import solve_mpc
 from gait import GaitScheduler, footstep_target, bezier_swing
 from adaptive import AdaptiveLayer

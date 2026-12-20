@@ -1,16 +1,10 @@
 """
-Asama A kosucusu: uc yaklasiklayiciyi ayni tesis uzerinde kosturur,
-izleme hatasini, fonksiyon kestirim hatasini ve Lyapunov fonksiyonunu kaydeder.
+[KEY 5] M0, M1, M2'yi ayni tesiste kosturur, hatalari ve V'yi kaydeder.
 
-Kontrol yasasi (Patil & Dixon 2022, denklem 6):
-    u = xd_dot - rho(||e||) e - k1 e - ks sgn(e) - Phi_hat
+    u = xd_dot - rho(||e||)*e - k1*e - ks*sgn(e) - Phi_hat      (denk. 6)
+    V = 0.5*e'e + 0.5*(agirlik kismi)                           (denk. 20)
 
-Lyapunov adayi (denklem 20, uyarlanmis):
-    V = 0.5 e^T e + 0.5 * (agirlik parcasi)
-
-Teorem 1 ks > eps_bar + c kosulunu istiyor. Simulasyonda eps_bar bilinmedigi
-icin ks taranabilir; makale karsilastirma tablosunda ks terimini kaldiriyor
-(DNN teriminin etkisini yalitmak icin). Burada ikisi de kosulabiliyor.
+ks*sgn(e) acilip kapatilabiliyor: makale Tablo I'de kapatmis.
 """
 
 import numpy as np
@@ -24,18 +18,15 @@ from approximators import M0_LinearRegressor, M1_RBF, M2_LbDNN
 def simulate(approx, T=10.0, dt=1e-3, k1=20.0, ks=1.0, x0=None,
              use_robust=True, use_rho=True):
     """
-    Tek bir yaklasiklayici ile kapali cevrim simulasyonu.
-
-    use_robust : ks*sgn(e) terimi. Makale karsilastirma tablosunda BUNU kaldiriyor.
-    use_rho    : rho(||e||)*e terimi. Bu KALIR -- f(x)-f(xd) farkini karsilayan
-                 terim bu; kaldirilirsa yaklasiklayicidan bagimsiz bir hata tabani
-                 olusur ve kiyas anlamsizlasir.
+    Kapali cevrim, tek kosu. Durum = [x ; agirliklar], ikisi birlikte RK4.
+    use_robust : ks*sgn(e) acik mi (makale tablosunda KAPALI)
+    use_rho    : rho(||e||)*e acik mi. Normalde hep acik, f(x)-f(xd) farkini
+                 bu kapatiyor
     """
     if x0 is None:
-        x0 = np.array([1.0, 2.0])          # makalenin baslangic kosulu
+        x0 = np.array([1.0, 2.0])          # makaledeki x(0)
 
     n = len(x0)
-    nw = approx.n_weights
     state = np.concatenate([x0, approx.pack()])
     n_steps = int(round(T / dt))
 
@@ -48,6 +39,7 @@ def simulate(approx, T=10.0, dt=1e-3, k1=20.0, ks=1.0, x0=None,
         e = x - xd
         Phi_hat = approx.estimate(x, xd, e)
 
+        # kontrol, denk. 6
         u = xd_dot - k1 * e - Phi_hat
         if use_rho:
             u = u - rho_gain(np.linalg.norm(e)) * e
@@ -60,7 +52,7 @@ def simulate(approx, T=10.0, dt=1e-3, k1=20.0, ks=1.0, x0=None,
 
     t = 0.0
     for i in range(n_steps):
-        # kayit
+        # once kaydet, sonra adim at
         x = state[:n]
         approx.unpack(state[n:])
         xd, _ = x_desired(t)
@@ -93,6 +85,7 @@ def simulate(approx, T=10.0, dt=1e-3, k1=20.0, ks=1.0, x0=None,
 
 
 def rms(sig, t, t0=None, t1=None):
+    """sqrt(ort(sig^2)), istenirse sadece t0..t1 arasi."""
     m = np.ones_like(t, dtype=bool)
     if t0 is not None:
         m &= t >= t0
